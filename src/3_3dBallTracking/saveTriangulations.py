@@ -1,3 +1,4 @@
+#saveTriangulations.py
 import glob
 import os
 import re
@@ -28,13 +29,13 @@ for n in VALID_CAMERA_NUMBERS:
     info, _ = take_info_camera(n, camerasInfo)
     cam[n] = info
 
-AUTO_ESTIMATE_FRAME_OFFSET = True
-MAX_FRAME_SHIFT = 300
+AUTO_ESTIMATE_FRAME_OFFSET = False
+MAX_FRAME_SHIFT = 5
 MANUAL_FRAME_OFFSET_CAM2 = None  # If set (int), overrides auto-estimation.
-MAX_SHIFT_EVAL_SAMPLES = 100
-WORLD_X_BOUNDS = (-10.0, 55.0)
-WORLD_Y_BOUNDS = (-10.0, 35.0)
-WORLD_Z_BOUNDS = (-5.0, 15.0)
+MAX_SHIFT_EVAL_SAMPLES = 5
+WORLD_X_BOUNDS = (0.0, 55.0)
+WORLD_Y_BOUNDS = (0.0, 35.0)
+WORLD_Z_BOUNDS = (0, 15.0)
 FILTER_OUTLIER_3D_POINTS = True
 
 
@@ -45,6 +46,7 @@ def sanitize_name(value):
 def to_legacy_data_path(path_value):
     normalized = path_value.replace("\\", "/")
     normalized = normalized.replace("/src/data/", "/data/")
+    print(f"Legacy path fallback: {path_value} -> {normalized}")
     return os.path.normpath(normalized)
 
 
@@ -61,8 +63,11 @@ def candidate_detection_dirs():
 def find_latest_detection_file(camera_number):
     pattern = f"detections_cam{camera_number}_*_full.pkl"
     candidates = []
+    
+    
 
     for d in candidate_detection_dirs():
+        print(f"Searching for detection files in: {d} with pattern: {pattern}")
         if not os.path.isdir(d):
             continue
         candidates.extend(glob.glob(os.path.join(d, pattern)))

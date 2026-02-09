@@ -14,7 +14,7 @@ from utils.utils import *
 from utils.config import *
 
 RANSAC_REPROJ_ERROR_PX = 8.0
-RANSAC_ITERATIONS = 500
+RANSAC_ITERATIONS = 5000
 RANSAC_CONFIDENCE = 0.999
 
 

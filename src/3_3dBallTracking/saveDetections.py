@@ -1,3 +1,4 @@
+#savedDetection.py
 import os
 import cv2
 import sys
@@ -22,7 +23,7 @@ if "cameraInfo" not in sys.modules and os.path.exists(camera_info_path):
     spec.loader.exec_module(camera_info_module)
     sys.modules["cameraInfo"] = camera_info_module
 
-CONFIDENCE = 0.6
+CONFIDENCE = 0.3
 BALL_CLASS_NAME = "ball"
 BALL_CLASS_ID_FALLBACK = 0
 DETECT_ON_DISTORTED = True

@@ -89,10 +89,46 @@ def build_camera_entry(cam_points):
     return {"camera_coordinates": [], "points": pts}
 
 
+def build_field_corners_from_world():
+    """
+    Build unique ground-plane field corners from WORLD (z == 0), sorted by X then Y.
+    """
+    ground_points = {
+        (float(x), float(y), float(z))
+        for x, y, z in WORLD.values()
+        if float(z) == 0.0
+    }
+    ordered = sorted(ground_points, key=lambda p: (p[0], p[1], p[2]))
+    return [[x, y, z] for x, y, z in ordered]
+
+
+def sync_camera_positions_json(camera_positions_path, field_corners):
+    """
+    Update camera_positions.json field_corners while preserving existing camera pose data.
+    """
+    payload = {}
+    if os.path.exists(camera_positions_path):
+        try:
+            with open(camera_positions_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                payload = loaded
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+
+    payload["camera_positions"] = payload.get("camera_positions", {})
+    payload["camera_directions"] = payload.get("camera_directions", {})
+    payload["field_corners"] = field_corners
+
+    with open(camera_positions_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=4)
+
+
 if __name__ == "__main__":
     # repo root is .../src, and your config expects src/data/...
     SRC_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     out_json = os.path.join(SRC_ROOT, "data", "json", "world_points_all_cameras_distorted.json")
+    camera_positions_json = os.path.join(SRC_ROOT, "data", "camera_positions.json")
     os.makedirs(os.path.dirname(out_json), exist_ok=True)
 
     data = {
@@ -100,10 +136,14 @@ if __name__ == "__main__":
         "1": build_camera_entry(CAM1),
         "2": build_camera_entry(CAM2),
     }
+    field_corners = build_field_corners_from_world()
     with open(out_json, "w") as f:
         json.dump(data, f, indent=4)
+    sync_camera_positions_json(camera_positions_json, field_corners)
 
     print("Wrote:", out_json)
+    print("Wrote:", camera_positions_json)
+    print("Field corners:", len(field_corners))
     print("Cam0 (court) points:", len(data["0"]["points"]))
     print("Cam1 points:", len(data["1"]["points"]))
     print("Cam2 points:", len(data["2"]["points"]))

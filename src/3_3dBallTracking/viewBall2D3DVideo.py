@@ -1,3 +1,5 @@
+#viewBall2D3Dvideo.py
+
 import argparse
 import glob
 import importlib.util
@@ -29,9 +31,31 @@ from utils.utils import load_pickle, take_info_camera
 COURT_X_RANGE = (0.0, 45.0)
 COURT_Y_RANGE = (0.0, 25.5)
 PLOT_Z_RANGE = (0.0, 6.0)
+PENALTY_AREA_DEPTH = 7.0
+PENALTY_AREA_Y_RANGE = (7.0, 18.5)
+CENTER_CIRCLE_RADIUS = 3.0
+
+USE_FIXED_PLOT_Z_RANGE = False
+APPLY_PLOT_Z_SIGN = False
+CLAMP_PLOT_Z_TO_GROUND = True
+
 TRAIL_LENGTH_2D = 150
 TRAIL_LENGTH_3D = 150
 DISPLAY_MAX_WIDTH = 1280
+VIDEO_TRAIL_LENGTH = 60
+MAX_FRAME_SHIFT_TO_3D = 400
+DETECTIONS_STORED_AS_UNDISTORTED = True
+
+SHOW_COURT_HOMOGRAPHY_VIEW = True
+# Keep this False when the map axis itself is flipped (Y max->min).
+COURT_VIEW_Y_FLIP = False
+COURT_H_TRAIL_LENGTH = 150
+
+# Coordinate-convention display fix:
+# Video/court image coordinates have Y increasing downward.
+# Flipping plot Y axis aligns world visualization with video orientation.
+FLIP_COURT_Y_AXIS = True
+FLIP_COURT_X_AXIS = False
 
 
 def to_legacy_data_path(path_value):
@@ -55,6 +79,81 @@ def candidate_3d_dirs():
 
 def candidate_camera_json_paths():
     return [PATH_CAMERA_POS, to_legacy_data_path(PATH_CAMERA_POS)]
+
+
+def load_homography_info_list():
+    candidates = [PATH_HOMOGRAPHY_MATRIX, to_legacy_data_path(PATH_HOMOGRAPHY_MATRIX)]
+    for p in candidates:
+        if not os.path.exists(p):
+            continue
+        try:
+            with open(p, "rb") as f:
+                payload = pickle.load(f)
+            if isinstance(payload, list):
+                return payload
+        except Exception:
+            continue
+    return []
+
+
+def get_homography_matrix(homography_infos, camera_src, camera_dst):
+    for info in homography_infos:
+        src = getattr(info, "camera_number_1", None)
+        dst = getattr(info, "camera_number_2", None)
+        if src == camera_src and dst == camera_dst:
+            return getattr(info, "homography", None)
+    return None
+
+
+def find_court_reference_image():
+    candidates = [
+        os.path.join(PATH_FRAME_DISTORTED, "cam_0.png"),
+        os.path.join(PATH_FRAME_DISTORTED, "cam_0.jpg"),
+        os.path.join(PATH_FRAME_DISTORTED, "cam_0.jpeg"),
+        os.path.join(PATH_FRAME_DISTORTED, "0.png"),
+        os.path.join(PATH_FRAME_DISTORTED, "0.jpg"),
+        os.path.join(PATH_FRAME_DISTORTED, "0.jpeg"),
+        PATH_COURT,
+    ]
+    for p in candidates:
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def project_point_to_court_pixel(point_xy, homography):
+    if point_xy is None or homography is None:
+        return None
+    try:
+        pt = np.array([[[float(point_xy[0]), float(point_xy[1])]]], dtype=np.float32)
+        projected = cv2.perspectiveTransform(pt, np.asarray(homography, dtype=np.float64)).reshape(-1, 2)[0]
+        if np.all(np.isfinite(projected)):
+            return float(projected[0]), float(projected[1])
+    except Exception:
+        pass
+    return None
+
+
+def court_pixel_to_metric_xy(court_pixel_xy, court_shape):
+    if court_pixel_xy is None or court_shape is None:
+        return None
+    h, w = int(court_shape[0]), int(court_shape[1])
+    if h <= 1 or w <= 1:
+        return None
+
+    px = min(max(float(court_pixel_xy[0]), 0.0), float(w - 1))
+    py = min(max(float(court_pixel_xy[1]), 0.0), float(h - 1))
+
+    x_min, x_max = COURT_X_RANGE
+    y_min, y_max = COURT_Y_RANGE
+    x_norm = px / float(w - 1)
+    y_norm = py / float(h - 1)
+    if COURT_VIEW_Y_FLIP:
+        y_norm = 1.0 - y_norm
+
+    x_m = x_min + x_norm * (x_max - x_min)
+    y_m = y_min + y_norm * (y_max - y_min)
+    return float(x_m), float(y_m)
 
 
 def parse_point_2d(value):
@@ -127,7 +226,7 @@ def find_latest_3d_file():
     for d in candidate_3d_dirs():
         if not os.path.isdir(d):
             continue
-        preferred = os.path.join(d, "points_3d_full_video.pkl")
+        preferred = os.path.join(d, "points_3d_full_video_smoothed.pkl")
         if os.path.exists(preferred):
             return preferred
         candidates.extend(glob.glob(os.path.join(d, "points_3d_full_*.pkl")))
@@ -179,11 +278,81 @@ def load_calibrated_camera_poses():
     return camera_points, camera_dirs
 
 
+def load_camera_calibration_info(camera_number):
+    camera_infos = load_pickle(PATH_CALIBRATION_MATRIX)
+    info, _ = take_info_camera(camera_number, camera_infos)
+    return info
+
+
+def triangulation_point_to_video_pixel(point_xy, camera_info):
+    """
+    Convert stored triangulation-space 2D point (undistorted pixel under newcameramtx)
+    back to distorted video pixel coordinates for on-video annotation.
+    """
+    if point_xy is None:
+        return None
+    if not DETECTIONS_STORED_AS_UNDISTORTED or camera_info is None:
+        return float(point_xy[0]), float(point_xy[1])
+
+    try:
+        u, v = float(point_xy[0]), float(point_xy[1])
+        k_new = np.asarray(camera_info.newcameramtx, dtype=np.float64)
+        k = np.asarray(camera_info.mtx, dtype=np.float64)
+        dist = np.asarray(camera_info.dist, dtype=np.float64)
+        if k_new.shape != (3, 3) or k.shape != (3, 3):
+            return u, v
+
+        x_n = (u - k_new[0, 2]) / k_new[0, 0]
+        y_n = (v - k_new[1, 2]) / k_new[1, 1]
+        point_camera = np.array([[x_n, y_n, 1.0]], dtype=np.float32)
+        projected, _ = cv2.projectPoints(
+            point_camera,
+            np.zeros((3, 1), dtype=np.float32),
+            np.zeros((3, 1), dtype=np.float32),
+            k,
+            dist,
+        )
+        px, py = projected.reshape(-1, 2)[0]
+        if np.isfinite(px) and np.isfinite(py):
+            return float(px), float(py)
+    except Exception:
+        pass
+    return float(point_xy[0]), float(point_xy[1])
+
+
 def infer_plot_z_sign(camera_points):
     if not camera_points:
         return 1.0
     z_values = [float(p[2]) for p in camera_points.values()]
     return -1.0 if float(np.median(z_values)) < 0.0 else 1.0
+
+
+def transform_z_for_plot(z_value, z_sign):
+    z = float(z_value)
+    if APPLY_PLOT_Z_SIGN:
+        z *= float(z_sign)
+    if CLAMP_PLOT_Z_TO_GROUND:
+        z = max(0.0, z)
+    return z
+
+
+def infer_plot_z_range(points3d_by_frame, z_sign):
+    zs = []
+    for frame_points in points3d_by_frame.values():
+        point = first_valid_3d_point(frame_points)
+        if point is None:
+            continue
+        z = transform_z_for_plot(point[2], z_sign)
+        if np.isfinite(z):
+            zs.append(float(z))
+
+    if not zs:
+        return PLOT_Z_RANGE
+
+    zmin = float(min(zs))
+    zmax = float(max(zs))
+    pad = max(0.5, 0.1 * (zmax - zmin)) if zmax > zmin else 0.5
+    return (zmin - pad, zmax + pad)
 
 
 def resolve_video_path(detection_payload, camera_number):
@@ -210,7 +379,6 @@ def resolve_video_path(detection_payload, camera_number):
 
 
 def extract_detections(payload, camera_number):
-    # New full-video format
     if isinstance(payload, dict) and isinstance(payload.get("detections"), dict):
         detections = normalize_frame_dict(payload["detections"])
         frame_range = payload.get("frame_range", None)
@@ -224,7 +392,6 @@ def extract_detections(payload, camera_number):
             return detections, keys[0], keys[-1]
         return detections, 0, 0
 
-    # Legacy nested format: {"1": {"1": {...}}, "2": ...}
     merged = {}
     if isinstance(payload, dict):
         cam_blob = payload.get(str(camera_number), {})
@@ -254,17 +421,53 @@ def load_points3d_by_frame(points3d_payload):
 
 def first_valid_3d_point(value):
     if isinstance(value, (list, tuple)) and len(value) > 0:
-        # Stored as list of points per frame
         if isinstance(value[0], (list, tuple, np.ndarray)):
             for item in value:
                 p = np.asarray(item, dtype=float).reshape(-1)
                 if p.size >= 3 and np.all(np.isfinite(p[:3])):
                     return p[:3]
-        # Stored directly as [x,y,z]
         p = np.asarray(value, dtype=float).reshape(-1)
         if p.size >= 3 and np.all(np.isfinite(p[:3])):
             return p[:3]
     return None
+
+
+def has_valid_3d_point(value):
+    return first_valid_3d_point(value) is not None
+
+
+def estimate_frame_shift_to_3d(detections_2d, points3d_by_frame, max_shift=MAX_FRAME_SHIFT_TO_3D):
+    detection_frames = {int(f) for f, p in detections_2d.items() if p is not None}
+    points3d_frames = {int(f) for f, v in points3d_by_frame.items() if has_valid_3d_point(v)}
+
+    if not detection_frames or not points3d_frames:
+        return 0, 0
+
+    best_shift = 0
+    best_score = (-1, 0)  # overlap, -abs(shift)
+    for shift in range(-int(max_shift), int(max_shift) + 1):
+        shifted = {frame + shift for frame in detection_frames}
+        overlap = len(shifted.intersection(points3d_frames))
+        score = (overlap, -abs(shift))
+        if score > best_score:
+            best_score = score
+            best_shift = shift
+
+    return best_shift, best_score[0]
+
+
+def infer_z_sign_from_points3d(points3d_by_frame):
+    z_values = []
+    for frame_points in points3d_by_frame.values():
+        point = first_valid_3d_point(frame_points)
+        if point is None:
+            continue
+        z = float(point[2])
+        if np.isfinite(z):
+            z_values.append(z)
+    if not z_values:
+        return None
+    return 1.0 if float(np.median(z_values)) >= 0.0 else -1.0
 
 
 def resize_for_display(frame_bgr):
@@ -336,6 +539,67 @@ def build_axes(layout_mode):
     return fig, ax_video, ax_map, ax_3d, status_text
 
 
+def draw_court_2d(ax_map, layout_mode, field_corners=None):
+    line_color = "white" if layout_mode == "overlay" else "black"
+    marker_color = "tomato"
+    line_width = 1.4
+    line_alpha = 0.95
+
+    x_min, x_max = COURT_X_RANGE
+    y_min, y_max = COURT_Y_RANGE
+    mid_x = 0.5 * (x_min + x_max)
+    mid_y = 0.5 * (y_min + y_max)
+
+    # Outer boundary.
+    ax_map.plot(
+        [x_min, x_max, x_max, x_min, x_min],
+        [y_min, y_min, y_max, y_max, y_min],
+        color=line_color,
+        lw=line_width,
+        alpha=line_alpha,
+        label="Court Lines",
+    )
+
+    # Halfway line.
+    ax_map.plot([mid_x, mid_x], [y_min, y_max], color=line_color, lw=line_width, alpha=line_alpha)
+
+    # Center circle.
+    theta = np.linspace(0.0, 2.0 * np.pi, 180)
+    ax_map.plot(
+        mid_x + CENTER_CIRCLE_RADIUS * np.cos(theta),
+        mid_y + CENTER_CIRCLE_RADIUS * np.sin(theta),
+        color=line_color,
+        lw=line_width,
+        alpha=line_alpha,
+    )
+
+    # Penalty areas.
+    pa_y_min = max(y_min, float(PENALTY_AREA_Y_RANGE[0]))
+    pa_y_max = min(y_max, float(PENALTY_AREA_Y_RANGE[1]))
+    left_x = min(x_max, x_min + float(PENALTY_AREA_DEPTH))
+    right_x = max(x_min, x_max - float(PENALTY_AREA_DEPTH))
+    ax_map.plot(
+        [x_min, left_x, left_x, x_min],
+        [pa_y_min, pa_y_min, pa_y_max, pa_y_max],
+        color=line_color,
+        lw=line_width,
+        alpha=line_alpha,
+    )
+    ax_map.plot(
+        [x_max, right_x, right_x, x_max],
+        [pa_y_min, pa_y_min, pa_y_max, pa_y_max],
+        color=line_color,
+        lw=line_width,
+        alpha=line_alpha,
+    )
+
+    # Center mark.
+    ax_map.scatter([mid_x], [mid_y], c=line_color, s=14, marker="o")
+
+    if field_corners is not None:
+        ax_map.scatter(field_corners[:, 0], field_corners[:, 1], c=marker_color, s=18, label="Field Corners")
+
+
 def main(camera_number, layout_mode):
     data = prepare_data(camera_number)
     if camera_number != 1:
@@ -358,7 +622,34 @@ def main(camera_number, layout_mode):
 
     field_corners = load_field_corners()
     camera_points, camera_dirs = load_calibrated_camera_poses()
-    z_sign = infer_plot_z_sign(camera_points)
+    camera_info_for_display = load_camera_calibration_info(camera_number)
+    z_sign_from_3d = infer_z_sign_from_points3d(data["points3d_by_frame"])
+    z_sign = float(z_sign_from_3d) if z_sign_from_3d is not None else infer_plot_z_sign(camera_points)
+    z_range = PLOT_Z_RANGE if USE_FIXED_PLOT_Z_RANGE else infer_plot_z_range(data["points3d_by_frame"], z_sign)
+    homography_infos = load_homography_info_list()
+    homography_to_court = get_homography_matrix(homography_infos, camera_number, 0)
+    court_img_path = find_court_reference_image()
+    court_shape = None
+    if court_img_path is not None:
+        court_img = cv2.imread(court_img_path)
+        if court_img is not None:
+            court_shape = court_img.shape[:2]
+    court_view_enabled = SHOW_COURT_HOMOGRAPHY_VIEW and homography_to_court is not None and court_shape is not None
+
+    frame_shift_to_3d, overlap_frames = estimate_frame_shift_to_3d(data["detections_2d"], data["points3d_by_frame"])
+    print(
+        f"[INFO] 3D alignment shift={frame_shift_to_3d} frame(s), "
+        f"overlap={overlap_frames} frame(s) for camera {camera_number}"
+    )
+    if court_view_enabled:
+        print(
+            f"[INFO] Court homography view enabled for camera {camera_number} -> court(0) "
+            f"| court_ref={os.path.basename(court_img_path)} shape={court_shape[1]}x{court_shape[0]}"
+        )
+    else:
+        print(f"[INFO] Court homography view disabled for camera {camera_number} (missing homography or court image).")
+    detected_frames = sum(1 for p in data["detections_2d"].values() if p is not None)
+    print(f"[INFO] 2D detections found: {detected_frames} frame(s)")
 
     fig, ax_video, ax_map, ax_3d, status_text = build_axes(layout_mode)
 
@@ -371,8 +662,14 @@ def main(camera_number, layout_mode):
     im_artist = ax_video.imshow(blank)
 
     ax_map.set_title("Court 2D Map (X-Y)", color="white" if layout_mode == "overlay" else "black")
-    ax_map.set_xlim(COURT_X_RANGE)
-    ax_map.set_ylim(COURT_Y_RANGE)
+    if FLIP_COURT_X_AXIS:
+        ax_map.set_xlim(COURT_X_RANGE[1], COURT_X_RANGE[0])
+    else:
+        ax_map.set_xlim(COURT_X_RANGE)
+    if FLIP_COURT_Y_AXIS:
+        ax_map.set_ylim(COURT_Y_RANGE[1], COURT_Y_RANGE[0])
+    else:
+        ax_map.set_ylim(COURT_Y_RANGE)
     ax_map.set_aspect("equal", adjustable="box")
     ax_map.set_xlabel("X (m)")
     ax_map.set_ylabel("Y (m)")
@@ -381,16 +678,37 @@ def main(camera_number, layout_mode):
         ax_map.tick_params(colors="white")
         ax_map.xaxis.label.set_color("white")
         ax_map.yaxis.label.set_color("white")
-    if field_corners is not None:
-        ax_map.scatter(field_corners[:, 0], field_corners[:, 1], c="red", s=14, label="Field")
+    draw_court_2d(ax_map, layout_mode, field_corners=field_corners)
     line_2d, = ax_map.plot([], [], color="dodgerblue", lw=2.0, label="Ball Path")
     dot_2d = ax_map.scatter([], [], c="cyan", s=45, label="Ball")
+    line_court_h, = ax_map.plot(
+        [],
+        [],
+        color="magenta",
+        lw=1.8,
+        alpha=0.9,
+        label="Court H Path" if court_view_enabled else "_nolegend_",
+    )
+    dot_court_h = ax_map.scatter(
+        [],
+        [],
+        c="magenta",
+        s=55,
+        marker="x",
+        label="Court H Ball" if court_view_enabled else "_nolegend_",
+    )
     ax_map.legend(loc="upper right")
 
     ax_3d.set_title("Ball 3D Trajectory", color="white" if layout_mode == "overlay" else "black")
-    ax_3d.set_xlim(COURT_X_RANGE)
-    ax_3d.set_ylim(COURT_Y_RANGE)
-    ax_3d.set_zlim(PLOT_Z_RANGE)
+    if FLIP_COURT_X_AXIS:
+        ax_3d.set_xlim(COURT_X_RANGE[1], COURT_X_RANGE[0])
+    else:
+        ax_3d.set_xlim(COURT_X_RANGE)
+    if FLIP_COURT_Y_AXIS:
+        ax_3d.set_ylim(COURT_Y_RANGE[1], COURT_Y_RANGE[0])
+    else:
+        ax_3d.set_ylim(COURT_Y_RANGE)
+    ax_3d.set_zlim(z_range)
     ax_3d.set_xlabel("X (m)")
     ax_3d.set_ylabel("Y (m)")
     ax_3d.set_zlabel("Z (m)")
@@ -406,13 +724,14 @@ def main(camera_number, layout_mode):
         color_map = {"1": "darkgreen", "2": "orange"}
         for cam_id in sorted(camera_points.keys()):
             p = np.asarray(camera_points[cam_id], dtype=float).copy()
-            p[2] = max(0.0, z_sign * p[2])
+            p[2] = transform_z_for_plot(p[2], z_sign)
             color = color_map.get(cam_id, "black")
             ax_3d.scatter([p[0]], [p[1]], [p[2]], marker="^", c=color, s=90, label=f"Camera {cam_id}")
             ax_3d.text(p[0], p[1], p[2] + 0.1, f"Cam{cam_id}", color=color)
 
             d = np.asarray(camera_dirs.get(cam_id, [0.0, 0.0, 0.0]), dtype=float).copy()
-            d[2] = z_sign * d[2]
+            if APPLY_PLOT_Z_SIGN:
+                d[2] = z_sign * d[2]
             norm = np.linalg.norm(d)
             if norm > 0:
                 d /= norm
@@ -423,6 +742,8 @@ def main(camera_number, layout_mode):
     ax_3d.legend(loc="upper left")
 
     trail_x, trail_y, trail_z = [], [], []
+    trail_court_h_x, trail_court_h_y = [], []
+    video_trail = []
     frame_ref = {"idx": start}
 
     def update(_):
@@ -430,30 +751,46 @@ def main(camera_number, layout_mode):
         if frame_idx > end:
             anim.event_source.stop()
             cap.release()
-            return im_artist, line_2d, dot_2d, line_3d, dot_3d, status_text
+            return im_artist, line_2d, dot_2d, line_court_h, dot_court_h, line_3d, dot_3d, status_text
 
         ok, frame_bgr = cap.read()
         if not ok:
             anim.event_source.stop()
             cap.release()
-            return im_artist, line_2d, dot_2d, line_3d, dot_3d, status_text
+            return im_artist, line_2d, dot_2d, line_court_h, dot_court_h, line_3d, dot_3d, status_text
 
         point_2d = data["detections_2d"].get(frame_idx)
+        point_2d_video = triangulation_point_to_video_pixel(point_2d, camera_info_for_display)
         frame_vis = frame_bgr.copy()
-        if point_2d is not None:
-            u, v = int(point_2d[0]), int(point_2d[1])
+        if point_2d_video is not None:
+            u, v = int(round(point_2d_video[0])), int(round(point_2d_video[1]))
+            video_trail.append((u, v))
+            video_trail[:] = video_trail[-VIDEO_TRAIL_LENGTH:]
+            if len(video_trail) >= 2:
+                pts = np.asarray(video_trail, dtype=np.int32).reshape(-1, 1, 2)
+                cv2.polylines(frame_vis, [pts], isClosed=False, color=(255, 170, 0), thickness=2)
             cv2.circle(frame_vis, (u, v), 6, (0, 255, 255), -1)
             cv2.putText(frame_vis, "ball", (u + 8, v - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+        else:
+            video_trail[:] = video_trail[-VIDEO_TRAIL_LENGTH:]
         frame_vis = resize_for_display(frame_vis)
         frame_rgb = cv2.cvtColor(frame_vis, cv2.COLOR_BGR2RGB)
         im_artist.set_data(frame_rgb)
         ax_video.set_title(f"Camera {camera_number} | Frame {frame_idx}")
 
-        p3d_raw = first_valid_3d_point(data["points3d_by_frame"].get(frame_idx, []))
+        if court_view_enabled and point_2d is not None:
+            court_px = project_point_to_court_pixel(point_2d, homography_to_court)
+            court_xy = court_pixel_to_metric_xy(court_px, court_shape)
+            if court_xy is not None:
+                trail_court_h_x.append(float(court_xy[0]))
+                trail_court_h_y.append(float(court_xy[1]))
+
+        frame_3d_idx = int(frame_idx + frame_shift_to_3d)
+        p3d_raw = first_valid_3d_point(data["points3d_by_frame"].get(frame_3d_idx, []))
         if p3d_raw is not None:
             x = float(p3d_raw[0])
             y = float(p3d_raw[1])
-            z = max(0.0, z_sign * float(p3d_raw[2]))
+            z = transform_z_for_plot(p3d_raw[2], z_sign)
             trail_x.append(x)
             trail_y.append(y)
             trail_z.append(z)
@@ -463,24 +800,33 @@ def main(camera_number, layout_mode):
         trail_x_3d = trail_x[-TRAIL_LENGTH_3D:]
         trail_y_3d = trail_y[-TRAIL_LENGTH_3D:]
         trail_z_3d = trail_z[-TRAIL_LENGTH_3D:]
+        trail_court_h_x_2d = trail_court_h_x[-COURT_H_TRAIL_LENGTH:]
+        trail_court_h_y_2d = trail_court_h_y[-COURT_H_TRAIL_LENGTH:]
 
         line_2d.set_data(trail_x_2d, trail_y_2d)
+        line_court_h.set_data(trail_court_h_x_2d, trail_court_h_y_2d)
         line_3d.set_data(trail_x_3d, trail_y_3d)
         line_3d.set_3d_properties(trail_z_3d)
+
+        if trail_court_h_x_2d:
+            dot_court_h.set_offsets(np.array([[trail_court_h_x_2d[-1], trail_court_h_y_2d[-1]]], dtype=float))
+        else:
+            dot_court_h.set_offsets(np.empty((0, 2)))
 
         if trail_x_3d:
             dot_2d.set_offsets(np.array([[trail_x_3d[-1], trail_y_3d[-1]]], dtype=float))
             dot_3d._offsets3d = ([trail_x_3d[-1]], [trail_y_3d[-1]], [trail_z_3d[-1]])
             status_text.set_text(
-                f"Frame {frame_idx} | X={trail_x_3d[-1]:.2f}  Y={trail_y_3d[-1]:.2f}  Z={trail_z_3d[-1]:.2f}"
+                f"Video {frame_idx} | 3D {frame_3d_idx} | "
+                f"X={trail_x_3d[-1]:.2f}  Y={trail_y_3d[-1]:.2f}  Z={trail_z_3d[-1]:.2f}"
             )
         else:
             dot_2d.set_offsets(np.empty((0, 2)))
             dot_3d._offsets3d = ([], [], [])
-            status_text.set_text(f"Frame {frame_idx} | No valid 3D point")
+            status_text.set_text(f"Video {frame_idx} | 3D {frame_3d_idx} | No valid 3D point")
 
         frame_ref["idx"] += 1
-        return im_artist, line_2d, dot_2d, line_3d, dot_3d, status_text
+        return im_artist, line_2d, dot_2d, line_court_h, dot_court_h, line_3d, dot_3d, status_text
 
     interval_ms = int(max(10, round(1000.0 / fps)))
     anim = FuncAnimation(fig, update, interval=interval_ms, blit=False, cache_frame_data=False)
@@ -512,14 +858,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--camera",
         type=int,
-        default=2,
+        default=1,
         choices=VALID_CAMERA_NUMBERS,
-        help="Camera video to display. Use camera 1 for exact 3D-frame sync.",
+        help="Camera video to display. Camera 1 is usually the most direct 3D timeline match.",
     )
     parser.add_argument(
         "--layout",
         type=str,
-        default="overlay",
+        default="split",
         choices=["overlay", "split"],
         help="overlay: draw 2D/3D panels on top of video, split: separate dashboard panels.",
     )

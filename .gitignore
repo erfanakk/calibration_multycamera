@@ -18,4 +18,7 @@ src/app/static/court_img_updated.jpg
 *.png
 *.pt
 *.json
+*.mp4
+*.avi
+*.pdf
 *.txt
