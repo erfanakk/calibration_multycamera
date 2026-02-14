@@ -6,7 +6,7 @@ import pickle
 import numpy as np
 from utils.config import *
 
-def undistorted(frame1, camera_info):
+def undistorted(frame1, camera_info, crop_to_roi=True):
     """
     Undistorts a given frame using the provided camera calibration data.
 
@@ -14,13 +14,32 @@ def undistorted(frame1, camera_info):
         frame1 (numpy.ndarray): the original image frame to be undistorted.
         camera_info (CameraInfo): contains the camera calibration parameters including intrinsic matrix, 
                                   distortion coefficients, new camera matrix, and region of interest (ROI).
+        crop_to_roi (bool): if True, crop to ROI from calibration; if False, keep full frame.
 
     Returns:
-        numpy.ndarray: the undistorted frame cropped to the region of interest.
+        numpy.ndarray: the undistorted frame.
     """
     undistorted_frame = cv2.undistort(frame1, camera_info.mtx, camera_info.dist, None, camera_info.newcameramtx)
-    x1, y1, w1, h1 = camera_info.roi
-    undistorted_frame = undistorted_frame[y1:y1+h1, x1:x1+w1]
+    if not crop_to_roi:
+        return undistorted_frame
+
+    roi = getattr(camera_info, "roi", None)
+    if roi is None or len(roi) != 4:
+        return undistorted_frame
+
+    x1, y1, w1, h1 = [int(v) for v in roi]
+    if w1 <= 0 or h1 <= 0:
+        return undistorted_frame
+
+    h, w = undistorted_frame.shape[:2]
+    x1 = max(0, min(x1, w))
+    y1 = max(0, min(y1, h))
+    x2 = max(x1, min(x1 + w1, w))
+    y2 = max(y1, min(y1 + h1, h))
+    if x2 <= x1 or y2 <= y1:
+        return undistorted_frame
+
+    undistorted_frame = undistorted_frame[y1:y2, x1:x2]
     return undistorted_frame
 
 def save_pickle(camerasInfo, filename):

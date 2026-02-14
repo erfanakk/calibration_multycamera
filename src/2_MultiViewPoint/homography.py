@@ -18,14 +18,59 @@ camera_infos = load_pickle(PATH_CALIBRATION_MATRIX)
 
 # -------- Homography pruning controls --------
 ENABLE_HOMOGRAPHY_PRUNING = True
-HOMO_MAX_ITERS = 6
+HOMO_MAX_ITERS = 12
 HOMO_SIGMA_MULT = 2.0
 HOMO_ABS_ERR_PX = 35.0
 HOMO_FORCE_ERR_PX = 45.0
 HOMO_MAX_REMOVE_TOTAL = 100
-HOMO_MAX_REMOVE_PER_ITER = 2
 HOMO_MIN_POINTS = 8
-HOMO_MAX_GROWTH_FACTOR = 1.15
+HOMO_MIN_KEEP_RATIO = 0.60
+HOMO_MAX_GROWTH_FACTOR = 4.0
+HOMO_RANSAC_THRESHOLDS = [4.0, 7.0, 10.0]
+HOMO_RANSAC_MAX_ITERS = 5000
+HOMO_RANSAC_CONFIDENCE = 0.999
+HOMO_GREEDY_DROP_POOL = 8
+HOMO_GREEDY_MIN_GAIN = 0.5
+HOMO_SELECTION_MAX_W = 0.04
+HOMO_SELECTION_Q90_W = 0.06
+HOMO_SELECTION_REMOVAL_PENALTY = 0.12
+HOMOGRAPHY_USE_GROUND_ONLY = os.environ.get("HOMOGRAPHY_USE_GROUND_ONLY", "1").strip().lower() in {"1", "true", "yes", "on"}
+GROUND_Z_EPS = 1e-6
+
+
+def parse_id_set(raw):
+    out = set()
+    if raw is None:
+        return out
+    for token in str(raw).split(","):
+        t = token.strip()
+        if t == "":
+            continue
+        try:
+            out.add(int(t))
+        except ValueError:
+            continue
+    return out
+
+
+# Optional ID filtering for homography correspondences.
+# Example:
+#   $env:HOMOGRAPHY_ALLOWED_IDS='2,3,6,11,12,16,17,19,20,21,24'
+HOMOGRAPHY_ALLOWED_IDS = parse_id_set(os.environ.get("HOMOGRAPHY_ALLOWED_IDS", ""))
+# Example:
+#   $env:HOMOGRAPHY_EXCLUDE_IDS='5,14,15'
+HOMOGRAPHY_EXCLUDE_IDS = parse_id_set(os.environ.get("HOMOGRAPHY_EXCLUDE_IDS", ""))
+
+
+def is_ground_point(point_entry):
+    """
+    Return True when world Z is approximately 0.
+    """
+    try:
+        z = float(point_entry["world_coordinate"][2])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+    return abs(z) <= GROUND_Z_EPS
 
 
 
@@ -52,6 +97,15 @@ def find_common_points(camera_number_1: int, camera_number_2: int):
 
     pts_1 = raw_json.get(key_1, {}).get("points", [])
     pts_2 = raw_json.get(key_2, {}).get("points", [])
+    if HOMOGRAPHY_USE_GROUND_ONLY:
+        pts_1 = [p for p in pts_1 if is_ground_point(p)]
+        pts_2 = [p for p in pts_2 if is_ground_point(p)]
+    if HOMOGRAPHY_ALLOWED_IDS:
+        pts_1 = [p for p in pts_1 if int(p.get("id", -1)) in HOMOGRAPHY_ALLOWED_IDS]
+        pts_2 = [p for p in pts_2 if int(p.get("id", -1)) in HOMOGRAPHY_ALLOWED_IDS]
+    if HOMOGRAPHY_EXCLUDE_IDS:
+        pts_1 = [p for p in pts_1 if int(p.get("id", -1)) not in HOMOGRAPHY_EXCLUDE_IDS]
+        pts_2 = [p for p in pts_2 if int(p.get("id", -1)) not in HOMOGRAPHY_EXCLUDE_IDS]
     if len(pts_1) == 0 or len(pts_2) == 0:
         return np.empty((0, 2), dtype=np.float32), np.empty((0, 2), dtype=np.float32), []
 
@@ -64,10 +118,10 @@ def find_common_points(camera_number_1: int, camera_number_2: int):
         points_2 = np.array([map_2[i] for i in common_ids], dtype=np.float32)
         return points_1, points_2, common_ids
 
-    world_points_1 = np.array(coordinates_by_camera[key_1]["world_coordinates"], dtype=np.float32)
-    image_points_1 = np.array(coordinates_by_camera[key_1]["image_coordinates"], dtype=np.float32)
-    world_points_2 = np.array(coordinates_by_camera[key_2]["world_coordinates"], dtype=np.float32)
-    image_points_2 = np.array(coordinates_by_camera[key_2]["image_coordinates"], dtype=np.float32)
+    world_points_1 = np.array([p["world_coordinate"] for p in pts_1], dtype=np.float32)
+    image_points_1 = np.array([p["image_coordinate"] for p in pts_1], dtype=np.float32)
+    world_points_2 = np.array([p["world_coordinate"] for p in pts_2], dtype=np.float32)
+    image_points_2 = np.array([p["image_coordinate"] for p in pts_2], dtype=np.float32)
 
     points_1 = []
     points_2 = []
@@ -103,90 +157,216 @@ def compute_homography_errors(src_points, dst_points, homography):
     return errors
 
 
+def robust_error_threshold(errors):
+    """
+    Robust outlier threshold using median + sigma * MAD (with absolute floor).
+    """
+    if len(errors) == 0:
+        return HOMO_ABS_ERR_PX
+    med = float(np.median(errors))
+    mad = float(np.median(np.abs(errors - med)))
+    sigma = 1.4826 * mad
+    return max(HOMO_ABS_ERR_PX, med + HOMO_SIGMA_MULT * max(sigma, 1.0))
+
+
+def fit_homography_candidates(src, dst):
+    """
+    Build multiple homography candidates and return the best active-set fit.
+    """
+    candidates = []
+
+    # Baseline DLT fit using all active points.
+    H_dlt, _ = cv2.findHomography(src, dst, method=0)
+    if H_dlt is not None:
+        err = compute_homography_errors(src, dst, H_dlt)
+        candidates.append({
+            "H": H_dlt,
+            "active_err": err,
+            "inliers": int(len(src)),
+            "method": "DLT",
+        })
+
+    # Robust fits, then refit with inliers to stabilize the final matrix.
+    for thr in HOMO_RANSAC_THRESHOLDS:
+        H_ransac, mask = cv2.findHomography(
+            src,
+            dst,
+            method=cv2.RANSAC,
+            ransacReprojThreshold=float(thr),
+            maxIters=HOMO_RANSAC_MAX_ITERS,
+            confidence=HOMO_RANSAC_CONFIDENCE,
+        )
+        if H_ransac is None:
+            continue
+
+        if mask is not None:
+            inlier_mask = mask.ravel().astype(bool)
+        else:
+            inlier_mask = np.ones(len(src), dtype=bool)
+        if np.count_nonzero(inlier_mask) < 4:
+            continue
+
+        H_refit, _ = cv2.findHomography(src[inlier_mask], dst[inlier_mask], method=0)
+        H_use = H_refit if H_refit is not None else H_ransac
+        err = compute_homography_errors(src, dst, H_use)
+        candidates.append({
+            "H": H_use,
+            "active_err": err,
+            "inliers": int(np.count_nonzero(inlier_mask)),
+            "method": f"RANSAC@{thr:g}",
+        })
+
+    if not candidates:
+        return None
+
+    # Prefer lower inlier error while keeping more inliers.
+    best = min(
+        candidates,
+        key=lambda c: (
+            float(np.mean(c["active_err"])) + 0.05 * float(np.percentile(c["active_err"], 90)),
+            float(np.max(c["active_err"])),
+            -c["inliers"],
+        ),
+    )
+    return best
+
+
+def homography_selection_score(mean_err, max_err, q90_err, removed_count, total_points):
+    removed_ratio = float(removed_count) / max(1, int(total_points))
+    return (
+        float(mean_err)
+        + HOMO_SELECTION_MAX_W * float(max_err)
+        + HOMO_SELECTION_Q90_W * float(q90_err)
+        + HOMO_SELECTION_REMOVAL_PENALTY * (100.0 * removed_ratio)
+    )
+
+
+def build_homography_candidate(points_src, points_dst, point_ids, active, removed, it):
+    if len(active) < 4:
+        return None
+
+    src = points_src[active]
+    dst = points_dst[active]
+    fit = fit_homography_candidates(src, dst)
+    if fit is None:
+        return None
+
+    H = fit["H"]
+    err_active = compute_homography_errors(src, dst, H)
+    err_all = compute_homography_errors(points_src, points_dst, H)
+    q90_active = float(np.percentile(err_active, 90))
+    q90_all = float(np.percentile(err_all, 90))
+
+    cand = {
+        "iter": int(it),
+        "H": H,
+        "active": active.copy(),
+        "mean_err": float(err_active.mean()),
+        "max_err": float(err_active.max()),
+        "q90_err": q90_active,
+        "all_mean_err": float(err_all.mean()),
+        "all_max_err": float(err_all.max()),
+        "all_q90_err": q90_all,
+        "errors": err_active.copy(),
+        "removed": list(removed),
+        "removed_count": len(removed),
+        "kept_count": len(active),
+        "fit_method": fit["method"],
+        "fit_inliers": fit["inliers"],
+    }
+    cand["selection_score"] = homography_selection_score(
+        cand["mean_err"],
+        cand["max_err"],
+        cand["q90_err"],
+        cand["removed_count"],
+        len(points_src),
+    )
+    return cand
+
+
 def estimate_homography_with_pruning(points_src, points_dst, point_ids):
-    active = np.arange(len(points_src), dtype=np.int32)
+    n_total = len(points_src)
+    if n_total < 4:
+        return None, None
+
+    min_keep = max(HOMO_MIN_POINTS, int(np.ceil(HOMO_MIN_KEEP_RATIO * n_total)))
+    budget = min(HOMO_MAX_REMOVE_TOTAL, max(0, n_total - min_keep))
+
+    active = np.arange(n_total, dtype=np.int32)
     removed = []
     history = []
-    budget = min(HOMO_MAX_REMOVE_TOTAL, max(0, len(active) - HOMO_MIN_POINTS))
 
-    for it in range(1, HOMO_MAX_ITERS + 1):
-        if len(active) < 4:
-            break
+    current = build_homography_candidate(points_src, points_dst, point_ids, active, removed, it=1)
+    if current is None:
+        return None, None
+    history.append(current)
 
-        src = points_src[active]
-        dst = points_dst[active]
-        H, _ = cv2.findHomography(src, dst, method=0)
-        if H is None:
-            break
+    if not ENABLE_HOMOGRAPHY_PRUNING:
+        best = history[0]
+        best["kept_ids"] = [point_ids[i] if i < len(point_ids) else None for i in best["active"]]
+        return best["H"], best
 
-        err_active = compute_homography_errors(src, dst, H)
-        err_all = compute_homography_errors(points_src, points_dst, H)
+    baseline_max = history[0]["all_max_err"]
+    iter_idx = 2
 
-        cand = {
-            "iter": it,
-            "H": H,
-            "active": active.copy(),
-            "mean_err": float(err_active.mean()),
-            "max_err": float(err_active.max()),
-            "all_mean_err": float(err_all.mean()),
-            "all_max_err": float(err_all.max()),
-            "errors": err_active.copy(),
-            "removed": list(removed),
-            "removed_count": len(removed),
-            "kept_count": len(active),
-        }
-        history.append(cand)
-
-        if not ENABLE_HOMOGRAPHY_PRUNING:
-            break
-        if len(active) <= HOMO_MIN_POINTS:
-            break
-
-        remaining_budget = budget - len(removed)
-        if remaining_budget <= 0:
-            break
-
-        std_err = float(np.std(err_active))
-        threshold = max(HOMO_ABS_ERR_PX, cand["mean_err"] + HOMO_SIGMA_MULT * std_err)
-        bad_local = np.where((err_active > threshold) | (err_active > HOMO_FORCE_ERR_PX))[0]
+    while iter_idx <= HOMO_MAX_ITERS and len(removed) < budget and len(active) > min_keep:
+        threshold = robust_error_threshold(current["errors"])
+        bad_local = np.where((current["errors"] > threshold) | (current["errors"] > HOMO_FORCE_ERR_PX))[0]
         if len(bad_local) == 0:
             break
 
-        keep_floor = len(active) - HOMO_MIN_POINTS
-        remove_n = min(len(bad_local), remaining_budget, HOMO_MAX_REMOVE_PER_ITER, keep_floor)
-        if remove_n <= 0:
-            break
+        ranked = bad_local[np.argsort(-current["errors"][bad_local])]
+        ranked = ranked[: max(1, HOMO_GREEDY_DROP_POOL)]
 
-        ranked = bad_local[np.argsort(-err_active[bad_local])]
-        remove_local = ranked[:remove_n]
-        remove_global = active[remove_local]
+        best_next = None
+        best_next_removed = None
+        for local_idx in ranked:
+            gidx = int(active[int(local_idx)])
+            next_active = active[active != gidx]
+            if len(next_active) < min_keep:
+                continue
 
-        for loc, gidx in zip(remove_local.tolist(), remove_global.tolist()):
-            removed.append({
-                "iter": it,
+            removed_entry = {
+                "iter": int(iter_idx - 1),
                 "id": point_ids[gidx] if gidx < len(point_ids) else None,
-                "error_px": float(err_active[loc]),
+                "error_px": float(current["errors"][int(local_idx)]),
                 "src": points_src[gidx].tolist(),
                 "dst": points_dst[gidx].tolist(),
-            })
+            }
+            next_removed = list(removed) + [removed_entry]
+            candidate = build_homography_candidate(
+                points_src, points_dst, point_ids, next_active, next_removed, it=iter_idx
+            )
+            if candidate is None:
+                continue
+            if candidate["all_max_err"] > baseline_max * HOMO_MAX_GROWTH_FACTOR:
+                continue
 
-        keep_mask = np.ones(len(active), dtype=bool)
-        keep_mask[remove_local] = False
-        active = active[keep_mask]
+            if (best_next is None) or (candidate["selection_score"] < best_next["selection_score"]):
+                best_next = candidate
+                best_next_removed = next_removed
+
+        if best_next is None:
+            break
+
+        if best_next["selection_score"] > current["selection_score"] - HOMO_GREEDY_MIN_GAIN:
+            break
+
+        current = best_next
+        removed = best_next_removed if best_next_removed is not None else removed
+        active = current["active"]
+        history.append(current)
+        iter_idx += 1
 
     if not history:
         return None, None
 
-    baseline_max = history[0]["all_max_err"]
-    guarded = [c for c in history if c["all_max_err"] <= baseline_max * HOMO_MAX_GROWTH_FACTOR]
-    pool = guarded if guarded else history
     best = min(
-        pool,
+        history,
         key=lambda c: (
-            c["all_mean_err"] + 0.08 * c["all_max_err"],
-            c["all_max_err"],
-            c["all_mean_err"],
+            c["selection_score"],
             c["mean_err"],
+            c["q90_err"],
             c["removed_count"],
         ),
     )
@@ -199,7 +379,8 @@ def print_homography_report(camera_number_1, camera_number_2, report):
         f"Homography {camera_number_1}->{camera_number_2}: "
         f"kept={report['kept_count']} removed={report['removed_count']} "
         f"inlier_mean={report['mean_err']:.2f}px inlier_max={report['max_err']:.2f}px "
-        f"all_mean={report['all_mean_err']:.2f}px all_max={report['all_max_err']:.2f}px"
+        f"all_mean={report['all_mean_err']:.2f}px all_max={report['all_max_err']:.2f}px "
+        f"all_p90={report['all_q90_err']:.2f}px fit={report.get('fit_method', 'n/a')}"
     )
     if report["removed_count"] > 0:
         print("  Removed correspondences:")
@@ -271,6 +452,12 @@ def calculate_homography_all_cameras():
     
     HomographyInfolist = []
     cameras = VALID_CAMERA_NUMBERS.copy()
+
+    print(
+        f"[INFO] Homography config: ground_only={HOMOGRAPHY_USE_GROUND_ONLY}, "
+        f"allowed_ids={sorted(HOMOGRAPHY_ALLOWED_IDS) if HOMOGRAPHY_ALLOWED_IDS else 'ALL'}, "
+        f"exclude_ids={sorted(HOMOGRAPHY_EXCLUDE_IDS) if HOMOGRAPHY_EXCLUDE_IDS else 'NONE'}"
+    )
 
     has_court_image = find_camera_image(0) is not None
     has_court_points = "0" in coordinates_by_camera
@@ -403,4 +590,4 @@ if __name__ == '__main__':
 
     calculate_homography_all_cameras()
     
-    test_homography()
+    # test_homography()

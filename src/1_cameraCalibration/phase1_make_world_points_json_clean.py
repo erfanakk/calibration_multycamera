@@ -27,9 +27,25 @@ COURT = {
 }
 
 # ====== WORLD POINTS (by ID) ======
-# Keep width at 25.5 if this matches your line model.
-# Keep goal top Z at the real value from your setup (2.0 for futsal).
-GOAL_TOP_Z = 2.0
+# Field dimensions (meters)
+FIELD_LENGTH = 45.0
+FIELD_WIDTH = 25.0
+HALF_LENGTH = FIELD_LENGTH / 2.0
+
+# Keep goal top Z at the real value from your setup.
+def env_float(name, default):
+    raw = os.environ.get(name, "").strip()
+    if raw == "":
+        return float(default)
+    try:
+        return float(raw)
+    except ValueError:
+        return float(default)
+
+
+GOAL_TOP_Z = env_float("GOAL_TOP_Z", 1.5195)
+# Fixed by setup: goal-top corners are on the end-line plane (no depth offset).
+GOAL_TOP_DEPTH_M = 0.0
 WORLD = {
     1:(0,0,0),
     2:(0,7,0),
@@ -42,35 +58,54 @@ WORLD = {
     7:(0,10.5,0),
     10:(0,15,0),
 
-    11:(0,25.5,0),
-    12:(22.5,25.5,0),
-    13:(22.5,12.75,0),
-    14:(22.5,0,0),
+    11:(0,FIELD_WIDTH,0),
+    12:(HALF_LENGTH,FIELD_WIDTH,0),
+    13:(HALF_LENGTH,12.75,0),
+    14:(HALF_LENGTH,0,0),
 
-    15:(45,0,0),
-    16:(45,7,0),
+    15:(FIELD_LENGTH,0,0),
+    16:(FIELD_LENGTH,7,0),
     17:(38,7,0),
     18:(38,12.75,0),
     19:(38,18.5,0),
-    20:(45,18.5,0),
+    20:(FIELD_LENGTH,18.5,0),
 
-    21:(45,15,0),
-    24:(45,10.5,0),
+    21:(FIELD_LENGTH,15,0),
+    24:(FIELD_LENGTH,10.5,0),
 
-    25:(45,25.5,0),
+    25:(FIELD_LENGTH,FIELD_WIDTH,0),
 
-    8:(0,10.5,GOAL_TOP_Z),
-    9:(0,15,GOAL_TOP_Z),
-    22:(45,15,GOAL_TOP_Z),
-    23:(45,10.5,GOAL_TOP_Z),
+    8:(-GOAL_TOP_DEPTH_M,10.5,GOAL_TOP_Z),
+    9:(-GOAL_TOP_DEPTH_M,15,GOAL_TOP_Z),
+    22:(FIELD_LENGTH + GOAL_TOP_DEPTH_M,15,GOAL_TOP_Z),
+    23:(FIELD_LENGTH + GOAL_TOP_DEPTH_M,10.5,GOAL_TOP_Z),
+}
+
+# ====== KNOWN CAMERA MOUNTS ======
+# Camera position = WORLD[point_id] + [0, 0, height_m]
+CAMERA_MOUNTS = {
+    "1": {"point_id": 25, "height_m": 5.0},  # cam1 at point 25, +5m
+    "2": {"point_id": 1, "height_m": 4.0},   # cam2 at point 1, +4m
 }
 
 # For stable Phase-1, keep goal-top points excluded by default.
-INCLUDE_GOAL_TOP_POINTS = False
+INCLUDE_GOAL_TOP_POINTS = os.environ.get("INCLUDE_GOAL_TOP_POINTS", "1").strip().lower() in {"1", "true", "yes", "on"}
 EXCLUDE_IDS = set() if INCLUDE_GOAL_TOP_POINTS else {8, 9, 22, 23}
 
 
-def build_camera_entry(cam_points):
+def build_camera_positions_from_mounts():
+    camera_positions = {}
+    for cam_id, mount in CAMERA_MOUNTS.items():
+        pid = int(mount["point_id"])
+        if pid not in WORLD:
+            continue
+        x, y, z = WORLD[pid]
+        h = float(mount["height_m"])
+        camera_positions[str(cam_id)] = [float(x), float(y), float(z) + h]
+    return camera_positions
+
+
+def build_camera_entry(cam_points, camera_coordinate=None):
     pts = []
     for pid in sorted(cam_points.keys()):
         if pid in EXCLUDE_IDS:
@@ -86,7 +121,9 @@ def build_camera_entry(cam_points):
             "world_coordinate": [float(X), float(Y), float(Z)],
             "image_coordinate": [int(u), int(v)],
         })
-    return {"camera_coordinates": [], "points": pts}
+    if camera_coordinate is None:
+        camera_coordinate = []
+    return {"camera_coordinates": camera_coordinate, "points": pts}
 
 
 def build_field_corners_from_world():
@@ -102,9 +139,10 @@ def build_field_corners_from_world():
     return [[x, y, z] for x, y, z in ordered]
 
 
-def sync_camera_positions_json(camera_positions_path, field_corners):
+def sync_camera_positions_json(camera_positions_path, field_corners, camera_positions_override):
     """
-    Update camera_positions.json field_corners while preserving existing camera pose data.
+    Update camera_positions.json field_corners and known camera positions.
+    Preserve any existing entries for additional cameras.
     """
     payload = {}
     if os.path.exists(camera_positions_path):
@@ -116,7 +154,13 @@ def sync_camera_positions_json(camera_positions_path, field_corners):
         except (OSError, json.JSONDecodeError):
             payload = {}
 
-    payload["camera_positions"] = payload.get("camera_positions", {})
+    existing_positions = payload.get("camera_positions", {})
+    if not isinstance(existing_positions, dict):
+        existing_positions = {}
+    for cam_id, xyz in camera_positions_override.items():
+        existing_positions[str(cam_id)] = [float(xyz[0]), float(xyz[1]), float(xyz[2])]
+
+    payload["camera_positions"] = existing_positions
     payload["camera_directions"] = payload.get("camera_directions", {})
     payload["field_corners"] = field_corners
 
@@ -131,18 +175,23 @@ if __name__ == "__main__":
     camera_positions_json = os.path.join(SRC_ROOT, "data", "camera_positions.json")
     os.makedirs(os.path.dirname(out_json), exist_ok=True)
 
+    known_camera_positions = build_camera_positions_from_mounts()
     data = {
         "0": build_camera_entry(COURT),
-        "1": build_camera_entry(CAM1),
-        "2": build_camera_entry(CAM2),
+        "1": build_camera_entry(CAM1, known_camera_positions.get("1")),
+        "2": build_camera_entry(CAM2, known_camera_positions.get("2")),
     }
     field_corners = build_field_corners_from_world()
     with open(out_json, "w") as f:
         json.dump(data, f, indent=4)
-    sync_camera_positions_json(camera_positions_json, field_corners)
+    sync_camera_positions_json(camera_positions_json, field_corners, known_camera_positions)
 
     print("Wrote:", out_json)
     print("Wrote:", camera_positions_json)
+    print("Known camera_positions:", known_camera_positions)
+    print("GOAL_TOP_Z:", GOAL_TOP_Z)
+    print("GOAL_TOP_DEPTH_M:", GOAL_TOP_DEPTH_M)
+    print("INCLUDE_GOAL_TOP_POINTS:", INCLUDE_GOAL_TOP_POINTS)
     print("Field corners:", len(field_corners))
     print("Cam0 (court) points:", len(data["0"]["points"]))
     print("Cam1 points:", len(data["1"]["points"]))

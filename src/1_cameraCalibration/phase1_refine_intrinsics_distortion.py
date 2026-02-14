@@ -12,7 +12,7 @@ from utils.config import PATH_JSON_DISTORTED, PATH_CALIBRATION_MATRIX, VALID_CAM
 from utils.utils import load_pickle, save_pickle
 
 # Set True to ignore goal-top points (Z > 0) for stability.
-IGNORE_Z_GT_0 = True
+IGNORE_Z_GT_0 = False
 
 # If size cannot be inferred from K, use this fallback.
 DEFAULT_W, DEFAULT_H = 3840, 2160
@@ -21,12 +21,16 @@ DEFAULT_W, DEFAULT_H = 3840, 2160
 ENABLE_OUTLIER_PRUNING = True
 PRUNE_MAX_ITERS = 6
 PRUNE_SIGMA_MULT = 2.0
-PRUNE_ABS_ERR_PX = 45.0
-PRUNE_FORCE_ERR_PX = 35.0
+PRUNE_ABS_ERR_PX = 100.0
+PRUNE_FORCE_ERR_PX = 85.0
 PRUNE_MAX_REMOVE_FRAC = 0.25
 PRUNE_MAX_REMOVE_TOTAL = 3
 PRUNE_MAX_REMOVE_PER_ITER = 2
 PRUNE_MIN_POINTS = 22
+
+# If cv2.getOptimalNewCameraMatrix returns too-small valid ROI,
+# fallback to full-frame undistortion (newK=K, roi=full image).
+MIN_VALID_ROI_AREA_RATIO = 0.35
 
 
 def get_cam(camera_infos, cam_id):
@@ -245,6 +249,19 @@ def choose_better(a, b):
     return a
 
 
+def safe_new_camera_matrix(K, dist, image_size):
+    W, H = int(image_size[0]), int(image_size[1])
+    newK, roi = cv2.getOptimalNewCameraMatrix(K, dist, image_size, 1, image_size)
+    x, y, w, h = [int(v) for v in roi]
+    full_area = float(max(1, W * H))
+    roi_area = float(max(0, w) * max(0, h))
+    area_ratio = roi_area / full_area
+
+    if w <= 0 or h <= 0 or area_ratio < MIN_VALID_ROI_AREA_RATIO:
+        return K.copy(), (0, 0, W, H), area_ratio, True
+    return newK, (x, y, w, h), area_ratio, False
+
+
 def main():
     with open(PATH_JSON_DISTORTED, "r") as f:
         data = json.load(f)
@@ -305,12 +322,21 @@ def main():
         best = choose_better(res_fix, res_refine)
         cam.mtx = best["K"]
         cam.dist = best["dist"]
-        cam.newcameramtx, cam.roi = cv2.getOptimalNewCameraMatrix(cam.mtx, cam.dist, image_size, 1, image_size)
+        cam.newcameramtx, cam.roi, roi_ratio, roi_fallback = safe_new_camera_matrix(
+            cam.mtx, cam.dist, image_size
+        )
 
         print(
             f"-> Chosen: {best['mode']} (inliers mean={best['mean_err']:.2f}px max={best['max_err']:.2f}px, "
             f"all-points mean={best['all_mean_err']:.2f}px max={best['all_max_err']:.2f}px)"
         )
+        if roi_fallback:
+            print(
+                f"[WARN] Camera {cam_id}: tiny ROI from optimal newK (ratio={roi_ratio:.3f}). "
+                "Falling back to full-frame newK=K and roi=(0,0,W,H)."
+            )
+        else:
+            print(f"[INFO] Camera {cam_id}: undistort ROI ratio={roi_ratio:.3f}, roi={cam.roi}")
         print_worst_points(best["errors"], best["obj_kept"], best["img_kept"], best["pids_kept"], topk=6)
 
     save_pickle(camera_infos, PATH_CALIBRATION_MATRIX)

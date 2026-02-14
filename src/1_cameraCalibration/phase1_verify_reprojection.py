@@ -21,7 +21,7 @@ from utils.utils import load_pickle
 IGNORE_Z_GT_0 = False
 
 # RANSAC settings for robust pose estimation during verification.
-RANSAC_REPROJ_ERROR_PX = 40.0
+RANSAC_REPROJ_ERROR_PX = 10.0
 RANSAC_ITERATIONS = 5000
 RANSAC_CONFIDENCE = 0.999
 
@@ -89,6 +89,12 @@ def infer_pid(point):
 
 
 def solve_pnp_robust(world, image, K, dist):
+    def pose_reproj_key(rvec, tvec):
+        proj, _ = cv2.projectPoints(world, rvec, tvec, K, dist)
+        proj = proj.reshape(-1, 2)
+        err = np.linalg.norm(proj - image.reshape(-1, 2), axis=1)
+        return float(np.mean(err)), float(np.max(err))
+
     if len(world) < 6:
         ok, rvec, tvec = cv2.solvePnP(
             world, image.reshape(-1, 1, 2), K, dist, flags=cv2.SOLVEPNP_ITERATIVE
@@ -106,23 +112,34 @@ def solve_pnp_robust(world, image, K, dist):
         confidence=RANSAC_CONFIDENCE,
         flags=cv2.SOLVEPNP_EPNP,
     )
-    if not ok:
-        ok, rvec, tvec = cv2.solvePnP(
-            world, image.reshape(-1, 1, 2), K, dist, flags=cv2.SOLVEPNP_ITERATIVE
-        )
-        return ok, rvec, tvec, None
+    candidates = []
 
-    if inliers is not None and len(inliers) >= 6:
-        inlier_idx = inliers.ravel().astype(int)
-        rvec, tvec = cv2.solvePnPRefineLM(
-            world[inlier_idx],
-            image[inlier_idx].reshape(-1, 1, 2),
-            K,
-            dist,
-            rvec,
-            tvec,
-        )
-    return ok, rvec, tvec, inliers
+    if ok:
+        if inliers is not None and len(inliers) >= 6:
+            inlier_idx = inliers.ravel().astype(int)
+            rvec, tvec = cv2.solvePnPRefineLM(
+                world[inlier_idx],
+                image[inlier_idx].reshape(-1, 1, 2),
+                K,
+                dist,
+                rvec,
+                tvec,
+            )
+        mean_err, max_err = pose_reproj_key(rvec, tvec)
+        candidates.append((mean_err, max_err, rvec, tvec, inliers))
+
+    ok_iter, rvec_iter, tvec_iter = cv2.solvePnP(
+        world, image.reshape(-1, 1, 2), K, dist, flags=cv2.SOLVEPNP_ITERATIVE
+    )
+    if ok_iter:
+        mean_err, max_err = pose_reproj_key(rvec_iter, tvec_iter)
+        candidates.append((mean_err, max_err, rvec_iter, tvec_iter, None))
+
+    if not candidates:
+        return False, None, None, None
+
+    _, _, best_rvec, best_tvec, best_inliers = min(candidates, key=lambda c: (c[0], c[1]))
+    return True, best_rvec, best_tvec, best_inliers
 
 
 def main():

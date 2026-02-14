@@ -1,0 +1,101 @@
+2026-02-09 17:34:46,449 | INFO | Starting calibration run
+2026-02-09 17:34:46,449 | INFO | Output JSON: calibration_all_refined_excluded.json
+2026-02-09 17:34:46,449 | INFO | Debug dir: data\debug_calibration_excluded
+2026-02-09 17:34:46,449 | INFO | OpenCV version: 4.12.0
+2026-02-09 17:34:46,449 | INFO | Image size: 3840x2160
+2026-02-09 17:34:46,449 | INFO | FOV: HFOV=93.300, VFOV=47.200
+2026-02-09 17:34:46,449 | INFO | Initial K:
+[[1.81248250e+03 0.00000000e+00 1.92000000e+03]
+ [0.00000000e+00 2.47202233e+03 1.08000000e+03]
+ [0.00000000e+00 0.00000000e+00 1.00000000e+00]]
+2026-02-09 17:34:46,451 | INFO | Goal top IDs: [8, 9, 22, 23], Z=2.000m
+2026-02-09 17:34:46,451 | INFO | Exclude IDs: [4, 5, 11, 12, 13, 18, 19, 21]
+2026-02-09 17:34:46,452 | INFO | Homography RANSAC px: 5.000
+2026-02-09 17:34:46,452 | INFO | PnP RANSAC px: 25.000
+2026-02-09 17:34:46,452 | INFO | ========== CAM1 ==========
+2026-02-09 17:34:46,936 | INFO | CAM1 homography inliers/points: 6/16
+2026-02-09 17:34:46,936 | INFO | CAM1 pnp_inliers/points: 16/16 method=solvePnP_iterative_after_ransac_fail
+2026-02-09 17:34:46,936 | INFO | CAM1 reprojection before=774.108px after=342.618px median_after=225.136px max_after=1467.427px rms=490.542
+2026-02-09 17:34:46,936 | INFO | CAM1 camera_center_xyz=(45.200, 8.342, 0.405) euler_deg_xyz=(38.15, -63.24, -142.99)
+2026-02-09 17:34:46,937 | INFO | CAM1 dist=[-0.00214189  0.00047255  0.04563355 -0.06878879  0.        ]
+2026-02-09 17:34:46,937 | INFO | CAM1 suggested_bad_threshold=462.53px ids=[17, 20, 23]
+2026-02-09 17:34:46,937 | INFO | CAM1 BEFORE worst#1 | PID=17 err=1976.58px world=[38.0, 7.0, 0.0] click=[3000.0, 720.0] proj=[1043.7392543787555, 437.32886331194595]
+2026-02-09 17:34:46,938 | INFO | CAM1 BEFORE worst#2 | PID=23 err=1788.35px world=[47.0, 11.0, 2.0] click=[3718.0, 859.0] proj=[2436.3737730315543, 2106.2498288355946]
+2026-02-09 17:34:46,938 | INFO | CAM1 BEFORE worst#3 | PID=20 err=1601.46px world=[45.0, 18.0, 0.0] click=[3240.0, 2030.0] proj=[4547.973684103551, 1105.9476557707872]
+2026-02-09 17:34:46,938 | INFO | CAM1 BEFORE worst#4 | PID=24 err=1008.34px world=[45.0, 11.0, 0.0] click=[3655.0, 1169.0] proj=[4660.544934980035, 1093.9153405101233]
+2026-02-09 17:34:46,938 | INFO | CAM1 BEFORE worst#5 | PID=22 err=807.29px world=[47.0, 14.0, 2.0] click=[3612.0, 1150.0] proj=[3109.665547385941, 1781.962395088694]
+2026-02-09 17:34:46,938 | INFO | CAM1 BEFORE worst#6 | PID=15 err=742.88px world=[45.0, 0.0, 0.0] click=[3773.0, 811.0] proj=[4450.196491896024, 1116.3986900515945]
+2026-02-09 17:34:46,939 | INFO | CAM1 BEFORE worst#7 | PID=14 err=708.50px world=[22.5, 0.0, 0.0] click=[2131.0, 331.0] proj=[1444.9721292489542, 508.0314500936247]
+2026-02-09 17:34:46,939 | INFO | CAM1 BEFORE worst#8 | PID=6 err=606.60px world=[0.0, 18.0, 0.0] click=[461.0, 499.0] proj=[-70.61199839926257, 206.8409136806439]
+2026-02-09 17:34:46,939 | INFO | CAM1 BEFORE worst#9 | PID=3 err=471.82px world=[7.0, 7.0, 0.0] click=[1202.0, 322.0] proj=[732.2220914385571, 365.8776053092919]
+2026-02-09 17:34:46,939 | INFO | CAM1 BEFORE worst#10 | PID=16 err=452.70px world=[45.0, 7.0, 0.0] click=[3720.0, 996.0] proj=[4146.098049349983, 1148.9026224721883]
+2026-02-09 17:34:46,939 | INFO | CAM1 AFTER worst#1 | PID=17 err=1467.43px world=[38.0, 7.0, 0.0] click=[3000.0, 720.0] proj=[1570.280027540548, 389.48057915483423]
+2026-02-09 17:34:46,940 | INFO | CAM1 AFTER worst#2 | PID=23 err=806.75px world=[47.0, 11.0, 2.0] click=[3718.0, 859.0] proj=[3031.1958129343584, 1282.2525580233114]
+2026-02-09 17:34:46,940 | INFO | CAM1 AFTER worst#3 | PID=20 err=708.29px world=[45.0, 18.0, 0.0] click=[3240.0, 2030.0] proj=[2984.778818362415, 1369.2867059384073]
+2026-02-09 17:34:46,940 | INFO | CAM1 AFTER worst#4 | PID=16 err=297.38px world=[45.0, 7.0, 0.0] click=[3720.0, 996.0] proj=[3913.961653245914, 1221.425280771298]
+2026-02-09 17:34:46,940 | INFO | CAM1 AFTER worst#5 | PID=14 err=283.67px world=[22.5, 0.0, 0.0] click=[2131.0, 331.0] proj=[1867.816799290938, 225.1449596739261]
+2026-02-09 17:34:46,940 | INFO | CAM1 AFTER worst#6 | PID=22 err=251.81px world=[47.0, 14.0, 2.0] click=[3612.0, 1150.0] proj=[3584.49135408197, 899.6929850092068]
+2026-02-09 17:34:46,940 | INFO | CAM1 AFTER worst#7 | PID=24 err=239.86px world=[45.0, 11.0, 0.0] click=[3655.0, 1169.0] proj=[3756.3640306187212, 1386.3925780909153]
+2026-02-09 17:34:46,940 | INFO | CAM1 AFTER worst#8 | PID=1 err=237.98px world=[0.0, 0.0, 0.0] click=[1306.0, 230.0] proj=[1540.3158529108794, 271.62670735511847]
+2026-02-09 17:34:46,941 | INFO | CAM1 AFTER worst#9 | PID=15 err=212.29px world=[45.0, 0.0, 0.0] click=[3773.0, 811.0] proj=[3663.07033908841, 992.6069754753394]
+2026-02-09 17:34:46,941 | INFO | CAM1 AFTER worst#10 | PID=10 err=187.77px world=[0.0, 14.0, 0.0] click=[643.0, 420.0] proj=[829.6471627487344, 440.5322524853942]
+2026-02-09 17:34:46,941 | INFO | CAM1 HOMOGRAPHY worst#1 | PID=22 err=200.88px world=- click=- proj=-
+2026-02-09 17:34:46,941 | INFO | CAM1 HOMOGRAPHY worst#2 | PID=23 err=192.63px world=- click=- proj=-
+2026-02-09 17:34:46,941 | INFO | CAM1 HOMOGRAPHY worst#3 | PID=9 err=151.76px world=- click=- proj=-
+2026-02-09 17:34:46,942 | INFO | CAM1 HOMOGRAPHY worst#4 | PID=8 err=122.83px world=- click=- proj=-
+2026-02-09 17:34:46,942 | INFO | CAM1 HOMOGRAPHY worst#5 | PID=14 err=122.45px world=- click=- proj=-
+2026-02-09 17:34:46,942 | INFO | CAM1 HOMOGRAPHY worst#6 | PID=6 err=104.99px world=- click=- proj=-
+2026-02-09 17:34:46,942 | INFO | CAM1 HOMOGRAPHY worst#7 | PID=17 err=87.61px world=- click=- proj=-
+2026-02-09 17:34:46,943 | INFO | CAM1 HOMOGRAPHY worst#8 | PID=10 err=73.48px world=- click=- proj=-
+2026-02-09 17:34:46,943 | INFO | CAM1 HOMOGRAPHY worst#9 | PID=3 err=52.83px world=- click=- proj=-
+2026-02-09 17:34:46,943 | INFO | CAM1 HOMOGRAPHY worst#10 | PID=15 err=26.78px world=- click=- proj=-
+2026-02-09 17:34:48,118 | INFO | ========== CAM2 ==========
+2026-02-09 17:34:48,573 | INFO | CAM2 homography inliers/points: 5/16
+2026-02-09 17:34:48,574 | INFO | CAM2 pnp_inliers/points: 16/16 method=solvePnP_iterative_after_ransac_fail
+2026-02-09 17:34:48,574 | INFO | CAM2 reprojection before=147.591px after=53.218px median_after=51.780px max_after=99.883px rms=56.246
+2026-02-09 17:34:48,574 | INFO | CAM2 camera_center_xyz=(-0.468, -0.122, 4.492) euler_deg_xyz=(-56.75, 40.22, 16.53)
+2026-02-09 17:34:48,574 | INFO | CAM2 dist=[ 0.46977753 -0.58897718 -0.01198365  0.01635902  0.1146196 ]
+2026-02-09 17:34:48,575 | INFO | CAM2 suggested_bad_threshold=71.84px ids=[6, 25]
+2026-02-09 17:34:48,576 | INFO | CAM2 BEFORE worst#1 | PID=8 err=318.72px world=[-2.0, 11.0, 2.0] click=[3662.0, 624.0] proj=[3979.9178356986317, 646.54777840466]
+2026-02-09 17:34:48,576 | INFO | CAM2 BEFORE worst#2 | PID=10 err=275.00px world=[0.0, 14.0, 0.0] click=[3686.0, 734.0] proj=[3413.3580506705384, 769.9301822780967]
+2026-02-09 17:34:48,576 | INFO | CAM2 BEFORE worst#3 | PID=6 err=268.31px world=[0.0, 18.0, 0.0] click=[3725.0, 586.0] proj=[3460.8068085750083, 539.1571828167931]
+2026-02-09 17:34:48,576 | INFO | CAM2 BEFORE worst#4 | PID=7 err=234.58px world=[0.0, 11.0, 0.0] click=[3593.0, 1061.0] proj=[3363.410173050075, 1012.8579646745777]
+2026-02-09 17:34:48,577 | INFO | CAM2 BEFORE worst#5 | PID=9 err=218.88px world=[-2.0, 14.0, 2.0] click=[3713.0, 398.0] proj=[3930.780208323971, 419.90143072213755]
+2026-02-09 17:34:48,577 | INFO | CAM2 BEFORE worst#6 | PID=15 err=176.38px world=[45.0, 0.0, 0.0] click=[170.0, 629.0] proj=[-4.471760791386714, 603.109238635253]
+2026-02-09 17:34:48,577 | INFO | CAM2 BEFORE worst#7 | PID=3 err=173.21px world=[7.0, 7.0, 0.0] click=[1886.0, 1001.0] proj=[2052.692434790384, 1048.0588479421524]
+2026-02-09 17:34:48,577 | INFO | CAM2 BEFORE worst#8 | PID=2 err=144.71px world=[0.0, 7.0, 0.0] click=[3391.0, 1572.0] proj=[3261.881708217028, 1506.6544178377194]
+2026-02-09 17:34:48,577 | INFO | CAM2 BEFORE worst#9 | PID=14 err=105.37px world=[22.5, 0.0, 0.0] click=[278.0, 886.0] proj=[319.04002315978437, 983.0445746010448]
+2026-02-09 17:34:48,577 | INFO | CAM2 BEFORE worst#10 | PID=24 err=95.98px world=[45.0, 11.0, 0.0] click=[590.0, 391.0] proj=[684.2932805257803, 373.10894757037727]
+2026-02-09 17:34:48,578 | INFO | CAM2 AFTER worst#1 | PID=25 err=99.88px world=[45.0, 25.0, 0.0] click=[1229.0, 134.0] proj=[1273.0921749554936, 223.6238742888827]
+2026-02-09 17:34:48,578 | INFO | CAM2 AFTER worst#2 | PID=6 err=76.99px world=[0.0, 18.0, 0.0] click=[3725.0, 586.0] proj=[3698.884068722409, 513.5701588107712]
+2026-02-09 17:34:48,578 | INFO | CAM2 AFTER worst#3 | PID=20 err=67.72px world=[45.0, 18.0, 0.0] click=[979.0, 216.0] proj=[982.6114686445111, 283.62523378896924]
+2026-02-09 17:34:48,578 | INFO | CAM2 AFTER worst#4 | PID=14 err=65.16px world=[22.5, 0.0, 0.0] click=[278.0, 886.0] proj=[217.38274219469804, 909.9010559685518]
+2026-02-09 17:34:48,579 | INFO | CAM2 AFTER worst#5 | PID=22 err=63.01px world=[47.0, 14.0, 2.0] click=[785.0, 187.0] proj=[722.0513867565464, 184.30649476927238]
+2026-02-09 17:34:48,579 | INFO | CAM2 AFTER worst#6 | PID=9 err=56.79px world=[-2.0, 14.0, 2.0] click=[3713.0, 398.0] proj=[3701.7897826708568, 453.6678047227665]
+2026-02-09 17:34:48,579 | INFO | CAM2 AFTER worst#7 | PID=7 err=55.71px world=[0.0, 11.0, 0.0] click=[3593.0, 1061.0] proj=[3590.9257607415066, 1005.3323372643814]
+2026-02-09 17:34:48,579 | INFO | CAM2 AFTER worst#8 | PID=23 err=53.69px world=[47.0, 11.0, 2.0] click=[576.0, 276.0] proj=[573.596240338951, 222.36504232850405]
+2026-02-09 17:34:48,579 | INFO | CAM2 AFTER worst#9 | PID=24 err=49.87px world=[45.0, 11.0, 0.0] click=[590.0, 391.0] proj=[633.9606758276566, 367.4492706614134]
+2026-02-09 17:34:48,579 | INFO | CAM2 AFTER worst#10 | PID=15 err=49.54px world=[45.0, 0.0, 0.0] click=[170.0, 629.0] proj=[219.14115354259275, 622.7022833349419]
+2026-02-09 17:34:48,580 | INFO | CAM2 HOMOGRAPHY worst#1 | PID=10 err=3701.95px world=- click=- proj=-
+2026-02-09 17:34:48,580 | INFO | CAM2 HOMOGRAPHY worst#2 | PID=7 err=3130.30px world=- click=- proj=-
+2026-02-09 17:34:48,580 | INFO | CAM2 HOMOGRAPHY worst#3 | PID=2 err=2378.88px world=- click=- proj=-
+2026-02-09 17:34:48,580 | INFO | CAM2 HOMOGRAPHY worst#4 | PID=3 err=1397.03px world=- click=- proj=-
+2026-02-09 17:34:48,580 | INFO | CAM2 HOMOGRAPHY worst#5 | PID=9 err=881.85px world=- click=- proj=-
+2026-02-09 17:34:48,580 | INFO | CAM2 HOMOGRAPHY worst#6 | PID=14 err=603.88px world=- click=- proj=-
+2026-02-09 17:34:48,580 | INFO | CAM2 HOMOGRAPHY worst#7 | PID=25 err=181.25px world=- click=- proj=-
+2026-02-09 17:34:48,580 | INFO | CAM2 HOMOGRAPHY worst#8 | PID=17 err=130.01px world=- click=- proj=-
+2026-02-09 17:34:48,581 | INFO | CAM2 HOMOGRAPHY worst#9 | PID=20 err=115.06px world=- click=- proj=-
+2026-02-09 17:34:48,581 | INFO | CAM2 HOMOGRAPHY worst#10 | PID=23 err=113.06px world=- click=- proj=-
+2026-02-09 17:34:49,756 | INFO | STEREO worst#1 | PID=14 xyz_err=8.250m raw_reproj=(79.62,48.56) depth=(-15.688,-23.230)
+2026-02-09 17:34:49,757 | INFO | STEREO worst#2 | PID=17 xyz_err=6.311m raw_reproj=(977.19,43.56) depth=(-1.427,-35.795)
+2026-02-09 17:34:49,757 | INFO | STEREO worst#3 | PID=20 xyz_err=3.883m raw_reproj=(1093.01,202.26) depth=(4.078,-41.281)
+2026-02-09 17:34:49,757 | INFO | STEREO worst#4 | PID=9 xyz_err=3.003m raw_reproj=(49.01,166.21) depth=(-37.642,-11.880)
+2026-02-09 17:34:49,757 | INFO | STEREO worst#5 | PID=8 xyz_err=2.649m raw_reproj=(61.13,287.89) depth=(-38.503,-9.547)
+2026-02-09 17:34:49,758 | INFO | STEREO worst#6 | PID=15 xyz_err=2.591m raw_reproj=(382.88,99.59) depth=(-5.139,-29.290)
+2026-02-09 17:34:49,758 | INFO | STEREO worst#7 | PID=10 xyz_err=2.439m raw_reproj=(56.14,183.32) depth=(-38.199,-12.654)
+2026-02-09 17:34:49,758 | INFO | STEREO worst#8 | PID=2 xyz_err=2.355m raw_reproj=(75.21,467.33) depth=(-40.124,-8.130)
+2026-02-09 17:34:49,758 | INFO | STEREO worst#9 | PID=7 xyz_err=1.671m raw_reproj=(66.61,296.28) depth=(-39.177,-10.212)
+2026-02-09 17:34:49,758 | INFO | STEREO worst#10 | PID=23 xyz_err=1.519m raw_reproj=(268.14,13.59) depth=(1.427,-38.114)
+2026-02-09 17:34:49,759 | INFO | STEREO summary | points=15 mean_xyz=2.621m median_xyz=2.355m max_xyz=8.250m mean_reproj_raw=(319.69,137.12) neg_depth_ids=[2, 3, 6, 7, 8, 9, 10, 14, 15, 16, 17, 20, 22, 23, 24]
+2026-02-09 17:34:49,773 | INFO | Saved calibration JSON: calibration_all_refined_excluded.json
+2026-02-09 17:34:49,773 | INFO | Saved debug report: data\debug_calibration_excluded\calibration_debug_report.json

@@ -13,12 +13,23 @@ sys.path.append(parent_path)
 from utils.utils import *
 from utils.config import *
 
-RANSAC_REPROJ_ERROR_PX = 8.0
+RANSAC_REPROJ_ERROR_PX = 10.0
 RANSAC_ITERATIONS = 5000
 RANSAC_CONFIDENCE = 0.999
+COPLANAR_Z_EPS = 1e-6
+PLOT_Y_MIN = -2.0
+PLOT_Z_MIN = -2.0
+PLOT_Z_MAX = 5.0
 
 
 def solve_pnp_robust(world_points, image_points, camera_matrix, distortion_coefficients):
+    def pose_reproj_key(rvec, tvec):
+        proj, _ = cv2.projectPoints(world_points, rvec, tvec, camera_matrix, distortion_coefficients)
+        proj = proj.reshape(-1, 2)
+        clicked = image_points.reshape(-1, 2)
+        err = np.linalg.norm(proj - clicked, axis=1)
+        return float(np.mean(err)), float(np.max(err))
+
     if len(world_points) < 6:
         ok, rvec, tvec = cv2.solvePnP(
             world_points, image_points, camera_matrix, distortion_coefficients, flags=cv2.SOLVEPNP_ITERATIVE
@@ -36,23 +47,60 @@ def solve_pnp_robust(world_points, image_points, camera_matrix, distortion_coeff
         confidence=RANSAC_CONFIDENCE,
         flags=cv2.SOLVEPNP_EPNP,
     )
-    if not ok:
-        ok, rvec, tvec = cv2.solvePnP(
-            world_points, image_points, camera_matrix, distortion_coefficients, flags=cv2.SOLVEPNP_ITERATIVE
-        )
-        return ok, rvec, tvec, None
+    candidates = []
 
-    if inliers is not None and len(inliers) >= 6:
-        idx = inliers.ravel().astype(int)
-        rvec, tvec = cv2.solvePnPRefineLM(
-            world_points[idx],
-            image_points[idx],
-            camera_matrix,
-            distortion_coefficients,
-            rvec,
-            tvec,
-        )
-    return ok, rvec, tvec, inliers
+    if ok:
+        if inliers is not None and len(inliers) >= 6:
+            idx = inliers.ravel().astype(int)
+            rvec, tvec = cv2.solvePnPRefineLM(
+                world_points[idx],
+                image_points[idx],
+                camera_matrix,
+                distortion_coefficients,
+                rvec,
+                tvec,
+            )
+        mean_err, max_err = pose_reproj_key(rvec, tvec)
+        candidates.append((mean_err, max_err, rvec, tvec, inliers))
+
+    ok_iter, rvec_iter, tvec_iter = cv2.solvePnP(
+        world_points, image_points, camera_matrix, distortion_coefficients, flags=cv2.SOLVEPNP_ITERATIVE
+    )
+    if ok_iter:
+        mean_err, max_err = pose_reproj_key(rvec_iter, tvec_iter)
+        candidates.append((mean_err, max_err, rvec_iter, tvec_iter, None))
+
+    if not candidates:
+        return False, None, None, None
+
+    _, _, best_rvec, best_tvec, best_inliers = min(candidates, key=lambda c: (c[0], c[1]))
+    return True, best_rvec, best_tvec, best_inliers
+
+
+def is_coplanar_world_points(world_points, eps=COPLANAR_Z_EPS):
+    if world_points is None or len(world_points) == 0:
+        return True
+    z = np.asarray(world_points, dtype=np.float64)[:, 2]
+    return float(np.max(z) - np.min(z)) <= float(eps)
+
+
+def parse_known_camera_coordinate(coords):
+    raw = coords.get("camera_coordinates", None)
+    if not isinstance(raw, (list, tuple, np.ndarray)) or len(raw) < 3:
+        return None
+    try:
+        return np.array([float(raw[0]), float(raw[1]), float(raw[2])], dtype=np.float64)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_xyz(value):
+    if not isinstance(value, (list, tuple, np.ndarray)) or len(value) < 3:
+        return None
+    try:
+        return np.array([float(value[0]), float(value[1]), float(value[2])], dtype=np.float64)
+    except (TypeError, ValueError):
+        return None
 
 
 def calculate_extrinsics(camera_number, undistortedFlag=False, return_stats=False):
@@ -75,10 +123,12 @@ def calculate_extrinsics(camera_number, undistortedFlag=False, return_stats=Fals
         print(f"Camera {camera_number} not found in the dataset.")
         return (None, None) if return_stats else None
 
+    known_camera_coordinate = None
     for camera_id, coords in coordinates_by_camera.items():
         if int(camera_id) == camera_number:
             world_points = np.array(coords["world_coordinates"], dtype=np.float32)
             image_points = np.array(coords["image_coordinates"], dtype=np.float32).reshape(-1, 1, 2)
+            known_camera_coordinate = parse_known_camera_coordinate(coords)
 
     camera_infos = load_pickle(PATH_CALIBRATION_MATRIX)
     camera_info, _ = take_info_camera(camera_number, camera_infos)
@@ -119,13 +169,18 @@ def calculate_extrinsics(camera_number, undistortedFlag=False, return_stats=Fals
     clicked = image_points.reshape(-1, 2)
     err = np.linalg.norm(projected - clicked, axis=1)
 
+    camera_position = inverse_translation_vector.reshape(3)
     stats = {
         "mean_err": float(np.mean(err)),
         "max_err": float(np.max(err)),
         "n_points": int(len(world_points)),
         "n_inliers": int(len(inliers)) if inliers is not None else int(len(world_points)),
-        "camera_position": inverse_translation_vector.reshape(3),
+        "camera_position": camera_position,
+        "known_camera_position": known_camera_coordinate,
+        "is_coplanar": bool(is_coplanar_world_points(world_points)),
     }
+    if known_camera_coordinate is not None:
+        stats["camera_pos_err_vs_known_m"] = float(np.linalg.norm(camera_position - known_camera_coordinate))
     return (extrinsic_matrix, stats) if return_stats else extrinsic_matrix
 
 
@@ -147,17 +202,36 @@ def compute_all_extrinsics(undistortedFlag=False, verbose=True):
         camera_infos[pos].extrinsic_matrix = extrinsic_matrix
         if verbose:
             cam_pos = stats["camera_position"]
+            known_pos = stats.get("known_camera_position")
             print(
                 f"\nCamera {camera_number}: points={stats['n_points']} inliers={stats['n_inliers']} "
                 f"mean={stats['mean_err']:.2f}px max={stats['max_err']:.2f}px "
                 f"cam_xyz=({cam_pos[0]:.2f}, {cam_pos[1]:.2f}, {cam_pos[2]:.2f})"
             )
-            display_extrinsic_matrix(extrinsic_matrix, camera_number)
-            if cam_pos[2] < 0:
+            if known_pos is not None:
+                known_err = stats.get("camera_pos_err_vs_known_m", float("nan"))
                 print(
-                    f"[NOTE] Camera {camera_number} Z is negative ({cam_pos[2]:.2f}m). "
-                    "This can come from axis convention; verify with reprojection overlay."
+                    f"Known mount cam_xyz=({known_pos[0]:.2f}, {known_pos[1]:.2f}, {known_pos[2]:.2f}) "
+                    f"| delta={known_err:.2f}m"
                 )
+            display_extrinsic_matrix(extrinsic_matrix, camera_number)
+            if stats.get("is_coplanar", False):
+                print(
+                    f"[WARN] Camera {camera_number} uses coplanar world points only (all Z~=constant). "
+                    "Camera-height sign can be ambiguous. Include non-coplanar points "
+                    "(IDs 8, 9, 22, 23) to resolve this."
+                )
+            if cam_pos[2] < 0:
+                if stats.get("is_coplanar", False):
+                    print(
+                        f"[NOTE] Camera {camera_number} Z is negative ({cam_pos[2]:.2f}m). "
+                        "With coplanar points this is typically a mirrored but reprojection-equivalent solution."
+                    )
+                else:
+                    print(
+                        f"[NOTE] Camera {camera_number} Z is negative ({cam_pos[2]:.2f}m). "
+                        "This can come from axis convention; verify with reprojection overlay."
+                    )
 
     save_pickle(camera_infos, PATH_CALIBRATION_MATRIX)
 
@@ -175,8 +249,20 @@ def plot_3d_data(extrinsic_matrices, camera_numbers=None):
     fig = plt.figure(figsize=(12, 8))
     ax = fig.add_subplot(111, projection='3d')
 
-    with open(PATH_JSON_UNDISTORTED, 'r') as file:
+    data_path = PATH_JSON_UNDISTORTED if os.path.exists(PATH_JSON_UNDISTORTED) else PATH_JSON_DISTORTED
+    with open(data_path, 'r', encoding='utf-8') as file:
         data = json.load(file)
+
+    camera_pos_fallback = {}
+    if os.path.exists(PATH_CAMERA_POS):
+        try:
+            with open(PATH_CAMERA_POS, 'r', encoding='utf-8') as file:
+                pose_data = json.load(file)
+            camera_pos_fallback = pose_data.get("camera_positions", {})
+            if not isinstance(camera_pos_fallback, dict):
+                camera_pos_fallback = {}
+        except (OSError, json.JSONDecodeError):
+            camera_pos_fallback = {}
 
     calculated_camera_color = 'red'
     real_camera_color = 'green'
@@ -208,12 +294,19 @@ def plot_3d_data(extrinsic_matrices, camera_numbers=None):
         ax.text(camera_position[0], camera_position[1], camera_position[2], 
                 f'Calc Cam {camera_number}', fontsize=8)
 
-        if str(camera_number) in data:
-            real_camera_coords = data[str(camera_number)]['camera_coordinates']
+        real_camera_coords = None
+        if str(camera_number) in data and isinstance(data[str(camera_number)], dict):
+            real_camera_coords = parse_xyz(data[str(camera_number)].get("camera_coordinates"))
+        if real_camera_coords is None:
+            real_camera_coords = parse_xyz(camera_pos_fallback.get(str(camera_number)))
+
+        if real_camera_coords is not None:
             ax.scatter(*real_camera_coords, color=real_camera_color, s=100, 
                        label='Real Camera Positions' if camera_number == camera_numbers[0] else '')
             ax.text(real_camera_coords[0], real_camera_coords[1], real_camera_coords[2], 
                     f'Real Cam {camera_number}', fontsize=8)
+        else:
+            print(f"[WARN] No valid real camera coordinates for cam {camera_number} in {data_path} or {PATH_CAMERA_POS}.")
 
     first_point = True
     for camera_data in data.values():
@@ -229,8 +322,8 @@ def plot_3d_data(extrinsic_matrices, camera_numbers=None):
     radius = np.max(np.linalg.norm(all_points - center, axis=1))
 
     ax.set_xlim(center[0] - radius, center[0] + radius)
-    ax.set_ylim(center[1] - radius, center[1] + radius)
-    ax.set_zlim(center[2], center[2] + radius)
+    ax.set_ylim(PLOT_Y_MIN, max(PLOT_Y_MIN + 1.0, center[1] + radius))
+    ax.set_zlim(PLOT_Z_MIN, PLOT_Z_MAX)
     ax.set_xlabel('X')
     ax.set_ylabel('Y')
     ax.set_zlabel('Z')
@@ -335,7 +428,7 @@ def rotation_matrix_to_euler_angles(R):
 if __name__ == "__main__":
 
     #find extrinsic parameter for all cameras
-    undistortedFlag = False
+    undistortedFlag = False  # set to True to compute extrinsics with undistorted points, False for distorted points
     compute_all_extrinsics(undistortedFlag)
 
     # camera_number = 1

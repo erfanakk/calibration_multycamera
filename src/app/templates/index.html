@@ -64,6 +64,40 @@
         var court_image_original = { width: 0, height: 0 };
 
         $(document).ready(function () {
+            $('#src_image').on('load', function () {
+                src_image_original.width = this.naturalWidth;
+                src_image_original.height = this.naturalHeight;
+            });
+
+            $('#dst_image').on('load', function () {
+                dst_image_original.width = this.naturalWidth;
+                dst_image_original.height = this.naturalHeight;
+            });
+
+            $('#court_image').on('load', function () {
+                court_image_original.width = this.naturalWidth;
+                court_image_original.height = this.naturalHeight;
+            });
+
+            function ensureImageOriginalSize($image, imageOriginal) {
+                if (imageOriginal.width > 0 && imageOriginal.height > 0) {
+                    return imageOriginal;
+                }
+                const el = $image.get(0);
+                imageOriginal.width = el.naturalWidth || $image.width();
+                imageOriginal.height = el.naturalHeight || $image.height();
+                return imageOriginal;
+            }
+
+            function updateProjectedImages(data) {
+                $('#src_image').attr('src', data.src_img + '?' + new Date().getTime());
+                $('#dst_image').attr('src', data.dst_img + '?' + new Date().getTime());
+                $('#court_image').attr('src', data.court_img + '?' + new Date().getTime());
+                if (data.warning) {
+                    console.warn(data.warning);
+                }
+            }
+
             // Handle source camera button click
             $('.camera_src_btn').on('click', function () {
                 camera_src = $(this).data('camera');
@@ -108,25 +142,7 @@
                             url: '/get_images',
                             success: function (data) {
                                 if (!data.error) {
-                                    $('#src_image').attr('src', data.src_img + '?' + new Date().getTime());
-                                    $('#dst_image').attr('src', data.dst_img + '?' + new Date().getTime());
-                                    $('#court_image').attr('src', data.court_img + '?' + new Date().getTime());
-
-                                    // Reset image dimensions
-                                    $('#src_image').on('load', function () {
-                                        src_image_original.width = this.naturalWidth;
-                                        src_image_original.height = this.naturalHeight;
-                                    });
-
-                                    $('#dst_image').on('load', function () {
-                                        dst_image_original.width = this.naturalWidth;
-                                        dst_image_original.height = this.naturalHeight;
-                                    });
-
-                                    $('#court_image').on('load', function () {
-                                        court_image_original.width = this.naturalWidth;
-                                        court_image_original.height = this.naturalHeight;
-                                    });
+                                    updateProjectedImages(data);
 
                                 } else {
                                     alert(data.error);
@@ -147,10 +163,11 @@
                 var offset = $(this).offset();
                 var x_scaled = Math.round(e.pageX - offset.left);
                 var y_scaled = Math.round(e.pageY - offset.top);
+                var src_size = ensureImageOriginalSize($(this), src_image_original);
 
                 // Calculate the scaling factors for width and height
-                var width_scale = src_image_original.width / $(this).width();
-                var height_scale = src_image_original.height / $(this).height();
+                var width_scale = src_size.width / $(this).width();
+                var height_scale = src_size.height / $(this).height();
 
                 // Adjust the coordinates using the scaling factors
                 var x_original = Math.round(x_scaled * width_scale);
@@ -169,9 +186,45 @@
                     success: function (data) {
                         if (!data.error) {
                             // Update images with projected points
-                            $('#src_image').attr('src', data.src_img + '?' + new Date().getTime());
-                            $('#dst_image').attr('src', data.dst_img + '?' + new Date().getTime());
-                            $('#court_image').attr('src', data.court_img + '?' + new Date().getTime());
+                            updateProjectedImages(data);
+                        } else {
+                            alert(data.error);
+                        }
+                    }
+                });
+            });
+
+            // Handle click event on court image to project point to both cameras
+            $('#court_image').on('click', function (e) {
+                if (!camera_src || !camera_dst) {
+                    alert("Please select both source and destination cameras.");
+                    return;
+                }
+
+                var offset = $(this).offset();
+                var x_scaled = Math.round(e.pageX - offset.left);
+                var y_scaled = Math.round(e.pageY - offset.top);
+                var court_size = ensureImageOriginalSize($(this), court_image_original);
+
+                // Calculate the scaling factors for width and height
+                var width_scale = court_size.width / $(this).width();
+                var height_scale = court_size.height / $(this).height();
+
+                // Adjust the coordinates using the scaling factors
+                var x_original = Math.round(x_scaled * width_scale);
+                var y_original = Math.round(y_scaled * height_scale);
+
+                $.ajax({
+                    type: 'POST',
+                    url: '/project_point_from_court',
+                    contentType: 'application/json',
+                    data: JSON.stringify({
+                        x: x_original,
+                        y: y_original
+                    }),
+                    success: function (data) {
+                        if (!data.error) {
+                            updateProjectedImages(data);
                         } else {
                             alert(data.error);
                         }

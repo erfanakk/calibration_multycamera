@@ -26,6 +26,13 @@ if "cameraInfo" not in sys.modules and os.path.exists(camera_info_path):
 from utils.utils import *
 from utils.config import *
 
+# PowerShell quick config (optional):
+#   $env:TRACK3D_LOG_EVERY_N_FRAMES="200"
+#   $env:TRACK3D_VERBOSE_FRAME_LOG="0"             # 1 = log every frame
+#   $env:TRACK3D_WRITE_REPORT="1"                  # save tracking report json
+#   $env:TRACK3D_APPEND_PREDICTION_ON_OUTLIER="1" # keep predicted point when measurement is rejected
+#   $env:MPLBACKEND="Agg"                          # headless run (no GUI)
+
 outlier_threshold = 4.0
 SMOOTHING_FACTOR = 2
 WINDOW_SIZE = 8
@@ -34,9 +41,19 @@ TRACK_Y_BOUNDS = (-5.0, 30.0)
 TRACK_Z_BOUNDS = (-3.0, 15.0)
 USE_FIXED_PLOT_Z_RANGE = True
 FIXED_PLOT_Z_RANGE = (0.0, 6.0)
+TRACK_LOG_EVERY_N_FRAMES = int(os.environ.get("TRACK3D_LOG_EVERY_N_FRAMES", "200"))
+TRACK_VERBOSE_FRAME_LOG = os.environ.get("TRACK3D_VERBOSE_FRAME_LOG", "0").strip().lower() in {"1", "true", "yes", "on"}
+TRACK_WRITE_REPORT = os.environ.get("TRACK3D_WRITE_REPORT", "1").strip().lower() in {"1", "true", "yes", "on"}
+APPEND_PREDICTION_ON_OUTLIER = (
+    os.environ.get("TRACK3D_APPEND_PREDICTION_ON_OUTLIER", "1").strip().lower() in {"1", "true", "yes", "on"}
+)
 
 SEED_VAL = 61
 np.random.seed(SEED_VAL)
+
+
+def log(message, level="INFO"):
+    print(f"[{level}] {message}")
 
 
 def resolve_3d_detections_file():
@@ -195,6 +212,44 @@ def is_valid_point(point):
         and TRACK_Y_BOUNDS[0] < y < TRACK_Y_BOUNDS[1]
         and TRACK_Z_BOUNDS[0] < z < TRACK_Z_BOUNDS[1]
     )
+
+
+def summarize_3d_detections(detections):
+    stats = {
+        "frames_total": 0,
+        "frames_with_any_points": 0,
+        "frames_with_valid_points": 0,
+        "points_total": 0,
+        "points_valid": 0,
+        "x_min": None,
+        "x_max": None,
+        "y_min": None,
+        "y_max": None,
+        "z_min": None,
+        "z_max": None,
+    }
+
+    for frame, detection_list in detections.items():
+        stats["frames_total"] += 1
+        if detection_list:
+            stats["frames_with_any_points"] += 1
+        valid_here = 0
+        for p in detection_list:
+            stats["points_total"] += 1
+            if not is_valid_point(p):
+                continue
+            valid_here += 1
+            stats["points_valid"] += 1
+            px, py, pz = float(p[0]), float(p[1]), float(p[2])
+            stats["x_min"] = px if stats["x_min"] is None else min(float(stats["x_min"]), px)
+            stats["x_max"] = px if stats["x_max"] is None else max(float(stats["x_max"]), px)
+            stats["y_min"] = py if stats["y_min"] is None else min(float(stats["y_min"]), py)
+            stats["y_max"] = py if stats["y_max"] is None else max(float(stats["y_max"]), py)
+            stats["z_min"] = pz if stats["z_min"] is None else min(float(stats["z_min"]), pz)
+            stats["z_max"] = pz if stats["z_max"] is None else max(float(stats["z_max"]), pz)
+        if valid_here > 0:
+            stats["frames_with_valid_points"] += 1
+    return stats
 
 def smooth_trajectory(trajectory):
     """
@@ -380,13 +435,39 @@ def track_ball_pf_3D():
         )
     with open(detections_path, "rb") as f:
         detections = pickle.load(f)
+    log(f"Using 3D detections file: {detections_path}")
+    log(
+        f"Track config | outlier_threshold={outlier_threshold} | smoothing_factor={SMOOTHING_FACTOR} "
+        f"| window_size={WINDOW_SIZE} | bounds_x={TRACK_X_BOUNDS} bounds_y={TRACK_Y_BOUNDS} bounds_z={TRACK_Z_BOUNDS} "
+        f"| append_prediction_on_outlier={APPEND_PREDICTION_ON_OUTLIER} | verbose_per_frame={TRACK_VERBOSE_FRAME_LOG}"
+    )
+
+    detection_stats = summarize_3d_detections(detections)
+    valid_frame_ratio = detection_stats["frames_with_valid_points"] / float(max(1, detection_stats["frames_total"]))
+    points_total = int(detection_stats["points_total"])
+    valid_point_ratio = (
+        detection_stats["points_valid"] / float(points_total) if points_total > 0 else 0.0
+    )
+    log(
+        f"3D detections summary | frames={detection_stats['frames_total']} | "
+        f"frames_with_valid_points={detection_stats['frames_with_valid_points']} ({valid_frame_ratio:.2%}) | "
+        f"points_valid={detection_stats['points_valid']}/{points_total} ({valid_point_ratio:.2%})"
+    )
+    if detection_stats["points_valid"] > 0:
+        log(
+            f"3D detection range | x=[{detection_stats['x_min']:.3f}, {detection_stats['x_max']:.3f}] "
+            f"| y=[{detection_stats['y_min']:.3f}, {detection_stats['y_max']:.3f}] "
+            f"| z=[{detection_stats['z_min']:.3f}, {detection_stats['z_max']:.3f}]"
+        )
 
     first_detection = None
+    first_detection_frame = None
     for frame in sorted(detections.keys()):
         detection_list = detections.get(frame, [])
         valid_detections = [np.asarray(d, dtype=float) for d in detection_list if is_valid_point(d)]
         if valid_detections:
             first_detection = np.mean(valid_detections, axis=0)
+            first_detection_frame = int(frame)
             break
 
     if first_detection is None:
@@ -396,6 +477,10 @@ def track_ball_pf_3D():
         )
     if np.isnan(first_detection).any():
         raise ValueError("Initial detection is invalid (NaN). Check triangulations/detections.")
+    log(
+        f"Particle filter init | frame={first_detection_frame} | "
+        f"initial_state=({first_detection[0]:.3f}, {first_detection[1]:.3f}, {first_detection[2]:.3f})"
+    )
 
     particle_filter = ParticleFilter(
         initial_state=first_detection,
@@ -407,30 +492,100 @@ def track_ball_pf_3D():
     
     trajectory = []
     frames_with_detections = sorted(detections.keys())
+    frame_start = int(frames_with_detections[0])
+    frame_end = int(frames_with_detections[-1])
+    stats = {
+        "frames_processed": 0,
+        "frames_with_valid_measurement": 0,
+        "frames_without_valid_measurement": 0,
+        "frames_measurement_outlier_rejected": 0,
+        "frames_updated_with_measurement": 0,
+        "frames_prediction_only": 0,
+        "frames_prediction_appended_after_outlier": 0,
+        "frames_prediction_invalid": 0,
+        "distance_measurement_to_prediction_sum": 0.0,
+        "distance_measurement_to_prediction_max": 0.0,
+        "distance_outlier_to_last_max": 0.0,
+    }
+    log(
+        f"Tracking frame range: {frame_start} -> {frame_end} "
+        f"({frame_end - frame_start + 1} frames on detection timeline)"
+    )
+
     for frame in range(frames_with_detections[0], frames_with_detections[-1] + 1):
+        stats["frames_processed"] += 1
         detection_list = detections.get(frame, [])
         valid_detections = [np.asarray(d, dtype=float) for d in detection_list if is_valid_point(d)]
 
         if valid_detections:
+            stats["frames_with_valid_measurement"] += 1
             particle_filter.predict()
             particle_mean = particle_filter.estimate()
             closest_detection = min(valid_detections, key=lambda d: np.linalg.norm(d - particle_mean))
+            dist_to_prediction = float(np.linalg.norm(closest_detection - particle_mean))
+            stats["distance_measurement_to_prediction_sum"] += dist_to_prediction
+            stats["distance_measurement_to_prediction_max"] = max(
+                float(stats["distance_measurement_to_prediction_max"]), dist_to_prediction
+            )
 
             if trajectory:
                 last_position = np.array(trajectory[-1][1:])
                 distance_to_last = np.linalg.norm(last_position - closest_detection)
                 if distance_to_last > outlier_threshold:
+                    stats["frames_measurement_outlier_rejected"] += 1
+                    stats["distance_outlier_to_last_max"] = max(
+                        float(stats["distance_outlier_to_last_max"]), float(distance_to_last)
+                    )
+                    if TRACK_VERBOSE_FRAME_LOG:
+                        log(
+                            f"Frame {frame}: measurement rejected as outlier | "
+                            f"distance_to_last={distance_to_last:.3f} > threshold={outlier_threshold:.3f} | "
+                            f"closest_detection={closest_detection.tolist()}",
+                            level="DEBUG",
+                        )
+                    if APPEND_PREDICTION_ON_OUTLIER:
+                        estimated_state = particle_filter.estimate()
+                        if is_valid_point(estimated_state):
+                            trajectory.append((frame, *estimated_state))
+                            stats["frames_prediction_appended_after_outlier"] += 1
+                        else:
+                            stats["frames_prediction_invalid"] += 1
                     continue
 
             weights = particle_filter.update_weights(closest_detection)
             particle_filter.resample(weights)
             estimated_state = particle_filter.estimate()
             trajectory.append((frame, *estimated_state))
+            stats["frames_updated_with_measurement"] += 1
+            if TRACK_VERBOSE_FRAME_LOG:
+                log(
+                    f"Frame {frame}: measurement update | closest_detection={closest_detection.tolist()} "
+                    f"| dist_to_prediction={dist_to_prediction:.3f} | estimate={estimated_state.tolist()}",
+                    level="DEBUG",
+                )
         else:
+            stats["frames_without_valid_measurement"] += 1
             particle_filter.predict()
             estimated_state = particle_filter.estimate()
             if is_valid_point(estimated_state):
                 trajectory.append((frame, *estimated_state))
+                stats["frames_prediction_only"] += 1
+                if TRACK_VERBOSE_FRAME_LOG:
+                    log(
+                        f"Frame {frame}: no measurement, prediction-only estimate={estimated_state.tolist()}",
+                        level="DEBUG",
+                    )
+            else:
+                stats["frames_prediction_invalid"] += 1
+                if TRACK_VERBOSE_FRAME_LOG:
+                    log(f"Frame {frame}: prediction invalid (out of bounds), skipped.", level="DEBUG")
+
+        if (not TRACK_VERBOSE_FRAME_LOG) and stats["frames_processed"] % max(1, TRACK_LOG_EVERY_N_FRAMES) == 0:
+            traj_rate = len(trajectory) / float(max(1, stats["frames_processed"]))
+            log(
+                f"Progress frame={frame} | processed={stats['frames_processed']}/{frame_end - frame_start + 1} "
+                f"| trajectory_points={len(trajectory)} ({traj_rate:.2%})"
+            )
 
     if len(trajectory) < 3:
         raise ValueError(
@@ -438,7 +593,60 @@ def track_ball_pf_3D():
             "Improve 2D detections and rerun saveTriangulations.py."
         )
 
+    avg_meas_dist = (
+        stats["distance_measurement_to_prediction_sum"] / float(max(1, stats["frames_updated_with_measurement"]))
+    )
+    log(
+        f"Tracking summary | trajectory_points={len(trajectory)} | "
+        f"measurement_updates={stats['frames_updated_with_measurement']} | "
+        f"prediction_only={stats['frames_prediction_only']} | "
+        f"outlier_rejections={stats['frames_measurement_outlier_rejected']}"
+    )
+    log(
+        f"Distance summary | measurement_to_prediction(avg/max)="
+        f"{avg_meas_dist:.3f}/{stats['distance_measurement_to_prediction_max']:.3f} | "
+        f"max_outlier_distance_to_last={stats['distance_outlier_to_last_max']:.3f}"
+    )
+
+    if TRACK_WRITE_REPORT:
+        report = {
+            "detections_file": detections_path,
+            "source_name": source_name,
+            "frame_range": [frame_start, frame_end],
+            "config": {
+                "outlier_threshold": float(outlier_threshold),
+                "smoothing_factor": float(SMOOTHING_FACTOR),
+                "window_size": int(WINDOW_SIZE),
+                "track_bounds": {
+                    "x": [float(TRACK_X_BOUNDS[0]), float(TRACK_X_BOUNDS[1])],
+                    "y": [float(TRACK_Y_BOUNDS[0]), float(TRACK_Y_BOUNDS[1])],
+                    "z": [float(TRACK_Z_BOUNDS[0]), float(TRACK_Z_BOUNDS[1])],
+                },
+                "append_prediction_on_outlier": bool(APPEND_PREDICTION_ON_OUTLIER),
+            },
+            "input_detection_stats": detection_stats,
+            "tracking_stats": {
+                k: (float(v) if isinstance(v, (np.floating, float)) else int(v) if isinstance(v, (np.integer, int)) else v)
+                for k, v in stats.items()
+            },
+            "trajectory_points": int(len(trajectory)),
+            "first_detection_frame": int(first_detection_frame if first_detection_frame is not None else -1),
+            "first_detection": [float(first_detection[0]), float(first_detection[1]), float(first_detection[2])],
+            "distance_measurement_to_prediction_avg": float(avg_meas_dist),
+        }
+        report_path = os.path.join(
+            os.path.dirname(detections_path),
+            f"tracking3d_report_{os.path.splitext(source_name)[0]}.json",
+        )
+        with open(report_path, "w", encoding="utf-8") as rf:
+            json.dump(report, rf, indent=2)
+        log(f"Tracking report saved to: {report_path}")
+
     _, interp_xs, interp_ys, interp_zs = smooth_trajectory(trajectory)
+    log(
+        f"Smoothing summary | raw_points={len(trajectory)} | smoothed_points={len(interp_xs)} "
+        f"| window_size={WINDOW_SIZE}"
+    )
 
     plot_trajectory(interp_xs, interp_ys, interp_zs, trajectory, source_name)
 
