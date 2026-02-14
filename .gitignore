@@ -22,3 +22,5 @@ src/app/static/court_img_updated.jpg
 *.avi
 *.pdf
 *.txt
+*.jpg
+*.gif
