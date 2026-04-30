@@ -12,6 +12,7 @@ import cv2
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.animation import FuncAnimation
+from tqdm import tqdm
 
 current_path = os.path.dirname(os.path.abspath(__file__))
 parent_path = os.path.abspath(os.path.join(current_path, os.pardir))
@@ -164,6 +165,27 @@ def parse_point_2d(value):
     if len(value) >= 2 and isinstance(value[0], (int, float)) and isinstance(value[1], (int, float)):
         return float(value[0]), float(value[1])
     return None
+
+
+def load_fusion_map_rows(jsonl_path):
+    rows = {}
+    if not jsonl_path or not os.path.exists(jsonl_path):
+        return rows
+    try:
+        with open(jsonl_path, "r", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    row = json.loads(s)
+                    idx = int(row.get("frame_idx"))
+                except Exception:
+                    continue
+                rows[idx] = row
+    except Exception:
+        return {}
+    return rows
 
 
 def normalize_frame_dict(frame_dict):
@@ -360,7 +382,12 @@ def resolve_video_path(detection_payload, camera_number):
     if isinstance(video_path, str) and os.path.exists(video_path):
         return video_path
 
-    candidates = [f"cam_{camera_number}.mp4", f"out{camera_number}.mp4", f"{camera_number}.mp4"]
+    candidates = [
+        f"cam_{camera_number}.mp4",
+        f"cam{camera_number}.mp4",
+        f"out{camera_number}.mp4",
+        f"{camera_number}.mp4",
+    ]
     dirs = [
         PATH_VIDEOS,
         os.path.dirname(PATH_VIDEOS),
@@ -477,6 +504,122 @@ def resize_for_display(frame_bgr):
     scale = float(DISPLAY_MAX_WIDTH) / float(w)
     new_size = (int(round(w * scale)), int(round(h * scale)))
     return cv2.resize(frame_bgr, new_size, interpolation=cv2.INTER_AREA)
+
+
+def point_inside_image(pt_xy, width, height):
+    if pt_xy is None:
+        return False
+    x, y = int(round(float(pt_xy[0]))), int(round(float(pt_xy[1])))
+    return 0 <= x < int(width) and 0 <= y < int(height)
+
+
+def metric_xy_to_court_pixel(metric_xy, court_shape):
+    if metric_xy is None or court_shape is None:
+        return None
+    h, w = int(court_shape[0]), int(court_shape[1])
+    if h <= 1 or w <= 1:
+        return None
+
+    x_min, x_max = COURT_X_RANGE
+    y_min, y_max = COURT_Y_RANGE
+    dx = float(x_max - x_min)
+    dy = float(y_max - y_min)
+    if abs(dx) < 1e-9 or abs(dy) < 1e-9:
+        return None
+
+    x = float(metric_xy[0])
+    y = float(metric_xy[1])
+    x_norm = (x - float(x_min)) / dx
+    y_norm = (y - float(y_min)) / dy
+    if COURT_VIEW_Y_FLIP:
+        y_norm = 1.0 - y_norm
+
+    px = float(np.clip(x_norm, 0.0, 1.0) * float(w - 1))
+    py = float(np.clip(y_norm, 0.0, 1.0) * float(h - 1))
+    return px, py
+
+
+def draw_ball_with_trail_on_frame(frame_bgr, point_xy, trail_points, trail_len):
+    h, w = frame_bgr.shape[:2]
+    if point_xy is not None and point_inside_image(point_xy, w, h):
+        u, v = int(round(float(point_xy[0]))), int(round(float(point_xy[1])))
+        trail_points.append((u, v))
+    trail_points[:] = trail_points[-int(max(1, trail_len)) :]
+
+    if len(trail_points) >= 2:
+        pts = np.asarray(trail_points, dtype=np.int32).reshape(-1, 1, 2)
+        cv2.polylines(frame_bgr, [pts], isClosed=False, color=(255, 170, 0), thickness=2, lineType=cv2.LINE_AA)
+
+    if point_xy is not None and point_inside_image(point_xy, w, h):
+        u, v = int(round(float(point_xy[0]))), int(round(float(point_xy[1])))
+        cv2.circle(frame_bgr, (u, v), 7, (0, 255, 255), -1)
+        cv2.putText(frame_bgr, "ball", (u + 8, v - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
+
+
+def draw_ball_with_trail_on_court(court_bgr, point_xy, trail_points, trail_len):
+    h, w = court_bgr.shape[:2]
+    if point_xy is not None and point_inside_image(point_xy, w, h):
+        px, py = int(round(float(point_xy[0]))), int(round(float(point_xy[1])))
+        trail_points.append((px, py))
+    trail_points[:] = trail_points[-int(max(1, trail_len)) :]
+
+    if len(trail_points) >= 2:
+        pts = np.asarray(trail_points, dtype=np.int32).reshape(-1, 1, 2)
+        cv2.polylines(court_bgr, [pts], isClosed=False, color=(255, 0, 255), thickness=2, lineType=cv2.LINE_AA)
+
+    if point_xy is not None and point_inside_image(point_xy, w, h):
+        px, py = int(round(float(point_xy[0]))), int(round(float(point_xy[1])))
+        cv2.circle(court_bgr, (px, py), 8, (0, 255, 255), -1)
+
+
+def smooth_court_point(prev_point_xy, current_point_xy, alpha, max_step_px):
+    if current_point_xy is None:
+        return None, False
+    if prev_point_xy is None:
+        return (float(current_point_xy[0]), float(current_point_xy[1])), False
+
+    prev_x, prev_y = float(prev_point_xy[0]), float(prev_point_xy[1])
+    cur_x, cur_y = float(current_point_xy[0]), float(current_point_xy[1])
+    dx = cur_x - prev_x
+    dy = cur_y - prev_y
+    dist = float(np.hypot(dx, dy))
+
+    clamped = False
+    max_step_px = float(max_step_px)
+    if max_step_px > 0.0 and dist > max_step_px and dist > 1e-9:
+        scale = max_step_px / dist
+        cur_x = prev_x + dx * scale
+        cur_y = prev_y + dy * scale
+        clamped = True
+
+    alpha = float(np.clip(alpha, 0.0, 1.0))
+    if 0.0 < alpha < 1.0:
+        out_x = prev_x * (1.0 - alpha) + cur_x * alpha
+        out_y = prev_y * (1.0 - alpha) + cur_y * alpha
+    else:
+        out_x, out_y = cur_x, cur_y
+    return (float(out_x), float(out_y)), clamped
+
+
+def fit_size_preserve_aspect(src_w, src_h, max_w, max_h):
+    if src_w <= 0 or src_h <= 0 or max_w <= 0 or max_h <= 0:
+        return max(1, int(max_w)), max(1, int(max_h))
+    scale = min(float(max_w) / float(src_w), float(max_h) / float(src_h))
+    out_w = max(1, int(round(float(src_w) * scale)))
+    out_h = max(1, int(round(float(src_h) * scale)))
+    return out_w, out_h
+
+
+def paste_centered(canvas, image):
+    ch, cw = canvas.shape[:2]
+    ih, iw = image.shape[:2]
+    x0 = max(0, (cw - iw) // 2)
+    y0 = max(0, (ch - ih) // 2)
+    x1 = min(cw, x0 + iw)
+    y1 = min(ch, y0 + ih)
+    if x1 <= x0 or y1 <= y0:
+        return
+    canvas[y0:y1, x0:x1] = image[: y1 - y0, : x1 - x0]
 
 
 def prepare_data(camera_number):
@@ -598,6 +741,284 @@ def draw_court_2d(ax_map, layout_mode, field_corners=None):
 
     if field_corners is not None:
         ax_map.scatter(field_corners[:, 0], field_corners[:, 1], c=marker_color, s=18, label="Field Corners")
+
+
+def render_fused_dual_video(
+    output_path,
+    scale=0.35,
+    trail_len=60,
+    start_frame=0,
+    max_frames=None,
+    codec="mp4v",
+    map_panel_scale=0.9,
+    map_fill=0.92,
+    fusion_map_jsonl="",
+    use_fusion_map_for_court=1,
+    authoritative_fusion_map=1,
+    draw_court_debug_candidates=1,
+    court_smooth_alpha=0.65,
+    court_max_step_px=80.0,
+):
+    data_left = prepare_data(1)
+    data_right = prepare_data(2)
+
+    cap_left = cv2.VideoCapture(data_left["video_path"])
+    cap_right = cv2.VideoCapture(data_right["video_path"])
+    if not cap_left.isOpened():
+        raise RuntimeError(f"Failed to open video for camera 1: {data_left['video_path']}")
+    if not cap_right.isOpened():
+        cap_left.release()
+        raise RuntimeError(f"Failed to open video for camera 2: {data_right['video_path']}")
+
+    total_left = int(cap_left.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    total_right = int(cap_right.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    fps_left = float(cap_left.get(cv2.CAP_PROP_FPS) or 0.0)
+    fps_right = float(cap_right.get(cv2.CAP_PROP_FPS) or 0.0)
+    fps = fps_left if fps_left > 1e-3 else fps_right if fps_right > 1e-3 else 25.0
+
+    start = max(int(start_frame), int(data_left["frame_start"]), int(data_right["frame_start"]), 0)
+    end_candidates = [
+        int(data_left["frame_end"]),
+        int(data_right["frame_end"]),
+        int(total_left - 1),
+        int(total_right - 1),
+    ]
+    end = min(end_candidates)
+    if max_frames is not None:
+        end = min(end, start + max(1, int(max_frames)) - 1)
+    if end < start:
+        cap_left.release()
+        cap_right.release()
+        raise RuntimeError("No overlapping frames available for fused rendering.")
+
+    cap_left.set(cv2.CAP_PROP_POS_FRAMES, float(start))
+    cap_right.set(cv2.CAP_PROP_POS_FRAMES, float(start))
+
+    court_img_path = find_court_reference_image()
+    if court_img_path is None:
+        cap_left.release()
+        cap_right.release()
+        raise FileNotFoundError("Cannot find court image reference.")
+    court_base = cv2.imread(court_img_path)
+    if court_base is None:
+        cap_left.release()
+        cap_right.release()
+        raise FileNotFoundError(f"Cannot load court image: {court_img_path}")
+    court_shape = court_base.shape[:2]
+
+    homography_infos = load_homography_info_list()
+    h_left_to_court = get_homography_matrix(homography_infos, 1, 0)
+    h_right_to_court = get_homography_matrix(homography_infos, 2, 0)
+    cam_info_left = load_camera_calibration_info(1)
+    cam_info_right = load_camera_calibration_info(2)
+
+    points3d_by_frame = data_left["points3d_by_frame"]
+    shift_left, overlap_left = estimate_frame_shift_to_3d(data_left["detections_2d"], points3d_by_frame)
+    shift_right, overlap_right = estimate_frame_shift_to_3d(data_right["detections_2d"], points3d_by_frame)
+    print(f"[INFO] camera 1 to 3D shift={shift_left}, overlap={overlap_left}")
+    print(f"[INFO] camera 2 to 3D shift={shift_right}, overlap={overlap_right}")
+
+    ok_l, probe_l = cap_left.read()
+    ok_r, probe_r = cap_right.read()
+    if not ok_l or probe_l is None or not ok_r or probe_r is None:
+        cap_left.release()
+        cap_right.release()
+        raise RuntimeError("Failed to read first frames for layout probe.")
+    cap_left.set(cv2.CAP_PROP_POS_FRAMES, float(start))
+    cap_right.set(cv2.CAP_PROP_POS_FRAMES, float(start))
+
+    top_l_w = max(2, int(round(probe_l.shape[1] * float(scale))))
+    top_l_h = max(2, int(round(probe_l.shape[0] * float(scale))))
+    top_r_w = max(2, int(round(probe_r.shape[1] * float(scale))))
+    top_r_h = max(2, int(round(probe_r.shape[0] * float(scale))))
+    gap = 20
+    panel_w = top_l_w + gap + top_r_w
+    top_h = max(top_l_h, top_r_h)
+    map_panel_h = max(240, int(round(top_h * max(0.5, float(map_panel_scale)))))
+
+    out_w = panel_w
+    out_h = top_h + gap + map_panel_h
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    writer = cv2.VideoWriter(
+        output_path,
+        cv2.VideoWriter_fourcc(*str(codec)),
+        float(fps),
+        (int(out_w), int(out_h)),
+    )
+    if not writer.isOpened():
+        cap_left.release()
+        cap_right.release()
+        raise RuntimeError(f"Failed to open output writer: {output_path}")
+
+    left_video_trail = []
+    right_video_trail = []
+    court_trail = []
+    court_prev_point = None
+    total_frames = int(end - start + 1)
+    fusion_rows = load_fusion_map_rows(fusion_map_jsonl)
+    use_fusion = bool(int(use_fusion_map_for_court))
+    authoritative_fusion = use_fusion and bool(int(authoritative_fusion_map))
+    draw_debug = bool(int(draw_court_debug_candidates))
+    fusion_used_count = 0
+    fallback_used_count = 0
+    authoritative_used_count = 0
+    authoritative_hidden_count = 0
+    court_step_clamped_count = 0
+    frames_rendered = 0
+    print(
+        f"[INFO] court_map source: fusion_enabled={use_fusion} authoritative={authoritative_fusion} "
+        f"| fusion_rows={len(fusion_rows)} | fusion_jsonl={fusion_map_jsonl}"
+    )
+
+    try:
+        for i in tqdm(range(total_frames), total=total_frames, desc="Fused rendering", unit="frame"):
+            frame_idx = int(start + i)
+            ok_l, frame_l = cap_left.read()
+            ok_r, frame_r = cap_right.read()
+            if not ok_l or frame_l is None or not ok_r or frame_r is None:
+                break
+
+            det_l = data_left["detections_2d"].get(frame_idx)
+            det_r = data_right["detections_2d"].get(frame_idx)
+            det_l_draw = triangulation_point_to_video_pixel(det_l, cam_info_left)
+            det_r_draw = triangulation_point_to_video_pixel(det_r, cam_info_right)
+
+            draw_ball_with_trail_on_frame(frame_l, det_l_draw, left_video_trail, trail_len)
+            draw_ball_with_trail_on_frame(frame_r, det_r_draw, right_video_trail, trail_len)
+            cv2.putText(frame_l, f"Camera 1 | Frame {frame_idx}", (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+            cv2.putText(frame_r, f"Camera 2 | Frame {frame_idx}", (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+
+            fusion_row = fusion_rows.get(frame_idx) if use_fusion else None
+            fusion_ball = parse_point_2d(fusion_row.get("ball_court_px")) if isinstance(fusion_row, dict) else None
+            cam1_court_debug = parse_point_2d(fusion_row.get("cam1_court_px")) if isinstance(fusion_row, dict) else None
+            cam2_court_debug = parse_point_2d(fusion_row.get("cam2_court_px")) if isinstance(fusion_row, dict) else None
+            court_point_raw = None
+            court_source_txt = "fallback"
+            court_reason_txt = "legacy_3d_homography"
+            court_conf_txt = ""
+            court_agreement_txt = ""
+            court_shift_txt = ""
+
+            fusion_row_exists = isinstance(fusion_row, dict)
+            fusion_trusted = bool(fusion_row.get("trusted_for_display", True)) if fusion_row_exists else False
+            if authoritative_fusion and fusion_row_exists and (fusion_ball is None or not fusion_trusted):
+                authoritative_hidden_count += 1
+                court_source_txt = str(fusion_row.get("source", "fusion_map"))
+                court_reason_txt = str(fusion_row.get("reason", "authoritative_hidden"))
+                court_conf_txt = f"{float(fusion_row.get('confidence', 0.0)):.2f}"
+                court_point_raw = None
+            elif fusion_ball is not None:
+                court_point_raw = fusion_ball
+                fusion_used_count += 1
+                if authoritative_fusion:
+                    authoritative_used_count += 1
+                court_source_txt = str(fusion_row.get("source", "fusion_map"))
+                court_reason_txt = str(fusion_row.get("reason", ""))
+                court_conf_txt = f"{float(fusion_row.get('confidence', 0.0)):.2f}"
+                agreement_val = fusion_row.get("agreement_m", None)
+                if isinstance(agreement_val, (int, float)) and np.isfinite(agreement_val):
+                    court_agreement_txt = f"{float(agreement_val):.3f}"
+                else:
+                    court_agreement_txt = "None"
+                court_shift_txt = str(int(fusion_row.get("cam2_shift", 0)))
+            else:
+                fallback_used_count += 1
+                p3d = first_valid_3d_point(points3d_by_frame.get(int(frame_idx + shift_left), []))
+                if p3d is not None:
+                    court_point_raw = metric_xy_to_court_pixel((float(p3d[0]), float(p3d[1])), court_shape)
+
+                if court_point_raw is None:
+                    candidates = []
+                    if h_left_to_court is not None and det_l is not None:
+                        p = project_point_to_court_pixel(det_l, h_left_to_court)
+                        if p is not None:
+                            candidates.append(p)
+                    if h_right_to_court is not None and det_r is not None:
+                        p = project_point_to_court_pixel(det_r, h_right_to_court)
+                        if p is not None:
+                            candidates.append(p)
+                    if len(candidates) == 1:
+                        court_point_raw = candidates[0]
+                    elif len(candidates) >= 2:
+                        court_point_raw = (
+                            0.5 * (float(candidates[0][0]) + float(candidates[1][0])),
+                            0.5 * (float(candidates[0][1]) + float(candidates[1][1])),
+                        )
+
+            court_point, clamped_step = smooth_court_point(
+                court_prev_point,
+                court_point_raw,
+                alpha=court_smooth_alpha,
+                max_step_px=court_max_step_px,
+            )
+            if clamped_step:
+                court_step_clamped_count += 1
+            if court_point is not None:
+                court_prev_point = court_point
+            else:
+                court_prev_point = None
+
+            court_panel = court_base.copy()
+            draw_ball_with_trail_on_court(court_panel, court_point, court_trail, trail_len)
+            cv2.putText(court_panel, f"Fused Court Map | Frame {frame_idx}", (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+            if draw_debug:
+                if cam1_court_debug is not None and point_inside_image(cam1_court_debug, court_shape[1], court_shape[0]):
+                    c1x, c1y = int(round(float(cam1_court_debug[0]))), int(round(float(cam1_court_debug[1])))
+                    cv2.circle(court_panel, (c1x, c1y), 6, (60, 220, 60), 2)
+                    cv2.putText(court_panel, "c1", (c1x + 7, c1y - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (60, 220, 60), 2)
+                if cam2_court_debug is not None and point_inside_image(cam2_court_debug, court_shape[1], court_shape[0]):
+                    c2x, c2y = int(round(float(cam2_court_debug[0]))), int(round(float(cam2_court_debug[1])))
+                    cv2.circle(court_panel, (c2x, c2y), 6, (60, 130, 255), 2)
+                    cv2.putText(court_panel, "c2", (c2x + 7, c2y - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (60, 130, 255), 2)
+                dbg_y = 58
+                cv2.putText(
+                    court_panel,
+                    f"src={court_source_txt} reason={court_reason_txt}",
+                    (16, dbg_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (255, 255, 255),
+                    2,
+                )
+                cv2.putText(
+                    court_panel,
+                    f"conf={court_conf_txt} agree_m={court_agreement_txt} cam2_shift={court_shift_txt} clamped={int(clamped_step)}",
+                    (16, dbg_y + 22),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (255, 255, 255),
+                    2,
+                )
+
+            top_left = cv2.resize(frame_l, (top_l_w, top_l_h), interpolation=cv2.INTER_AREA)
+            top_right = cv2.resize(frame_r, (top_r_w, top_r_h), interpolation=cv2.INTER_AREA)
+
+            max_map_w = max(1, int(round(panel_w * float(np.clip(map_fill, 0.10, 1.0)))))
+            max_map_h = max(1, int(round(map_panel_h * float(np.clip(map_fill, 0.10, 1.0)))))
+            map_w, map_h = fit_size_preserve_aspect(court_panel.shape[1], court_panel.shape[0], max_map_w, max_map_h)
+            map_resized = cv2.resize(court_panel, (map_w, map_h), interpolation=cv2.INTER_AREA)
+            map_canvas = np.zeros((map_panel_h, panel_w, 3), dtype=np.uint8)
+            paste_centered(map_canvas, map_resized)
+
+            canvas = np.zeros((out_h, out_w, 3), dtype=np.uint8)
+            canvas[0:top_l_h, 0:top_l_w] = top_left
+            canvas[0:top_r_h, top_l_w + gap : top_l_w + gap + top_r_w] = top_right
+            canvas[top_h + gap : top_h + gap + map_panel_h, 0:panel_w] = map_canvas
+            writer.write(canvas)
+            frames_rendered += 1
+    finally:
+        writer.release()
+        cap_left.release()
+        cap_right.release()
+
+    print(f"[OK] Saved fused annotated video: {output_path}")
+    print(
+        f"[INFO] fused render stats | frames_rendered={frames_rendered} "
+        f"| court_fusion_used={fusion_used_count} | court_fallback_used={fallback_used_count} "
+        f"| court_authoritative_used={authoritative_used_count} "
+        f"| court_authoritative_hidden={authoritative_hidden_count} "
+        f"| court_step_clamped={court_step_clamped_count}"
+    )
 
 
 def main(camera_number, layout_mode):
@@ -853,7 +1274,14 @@ def main(camera_number, layout_mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Synchronized viewer: video + 2D court map + 3D trajectory."
+        description="Ball visualization: interactive viewer or fused dual-camera annotated export."
+    )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        default="fused",
+        choices=["viewer", "fused"],
+        help="viewer: interactive matplotlib dashboard, fused: write one combined annotated MP4.",
     )
     parser.add_argument(
         "--camera",
@@ -869,5 +1297,82 @@ if __name__ == "__main__":
         choices=["overlay", "split"],
         help="overlay: draw 2D/3D panels on top of video, split: separate dashboard panels.",
     )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default=os.path.join(PATH_VIDEOS, "annotated_3d", "fused_cam1_cam2.mp4"),
+        help="Output path for --mode fused.",
+    )
+    parser.add_argument("--scale", type=float, default=0.35, help="Top video scale for --mode fused.")
+    parser.add_argument("--trail-len", type=int, default=10, help="Ball trail length for --mode fused.")
+    parser.add_argument("--start-frame", type=int, default=0, help="Start frame for --mode fused.")
+    parser.add_argument("--max-frames", type=int, default=None, help="Optional max frames for --mode fused.")
+    parser.add_argument("--codec", type=str, default="mp4v", help="Output codec for --mode fused.")
+    parser.add_argument(
+        "--map-panel-scale",
+        type=float,
+        default=0.9,
+        help="Bottom map panel height relative to top row height for --mode fused.",
+    )
+    parser.add_argument(
+        "--map-fill",
+        type=float,
+        default=0.92,
+        help="Fraction of map panel occupied by field image for --mode fused.",
+    )
+    parser.add_argument(
+        "--fusion-map-jsonl",
+        type=str,
+        default=os.path.join(PATH_VIDEOS, "ball_2d_map_fusion", "ball_range_ownership_smoothed.jsonl"),
+        help="Fused 2D map JSONL generated by ball_2d_fusion_map.py.",
+    )
+    parser.add_argument(
+        "--use-fusion-map-for-court",
+        type=int,
+        default=1,
+        help="1: use fusion map ball_court_px for court panel when available; 0: disable.",
+    )
+    parser.add_argument(
+        "--authoritative-fusion-map",
+        type=int,
+        default=1,
+        help="1: fusion rows with null/untrusted ball_court_px hide the court ball instead of falling back.",
+    )
+    parser.add_argument(
+        "--draw-court-debug-candidates",
+        type=int,
+        default=0,
+        help="1: draw cam1/cam2 court candidates and fusion diagnostics text on court panel.",
+    )
+    parser.add_argument(
+        "--court-smooth-alpha",
+        type=float,
+        default=0.65,
+        help="EMA alpha for court point smoothing (0..1).",
+    )
+    parser.add_argument(
+        "--court-max-step-px",
+        type=float,
+        default=80.0,
+        help="Clamp per-frame court-point jump in pixels; <=0 disables clamping.",
+    )
     args = parser.parse_args()
-    main(args.camera, args.layout)
+    if args.mode == "viewer":
+        main(args.camera, args.layout)
+    else:
+        render_fused_dual_video(
+            output_path=args.output,
+            scale=args.scale,
+            trail_len=args.trail_len,
+            start_frame=args.start_frame,
+            max_frames=args.max_frames,
+            codec=args.codec,
+            map_panel_scale=args.map_panel_scale,
+            map_fill=args.map_fill,
+            fusion_map_jsonl=args.fusion_map_jsonl,
+            use_fusion_map_for_court=args.use_fusion_map_for_court,
+            authoritative_fusion_map=args.authoritative_fusion_map,
+            draw_court_debug_candidates=args.draw_court_debug_candidates,
+            court_smooth_alpha=args.court_smooth_alpha,
+            court_max_step_px=args.court_max_step_px,
+        )

@@ -5,7 +5,9 @@ import cv2
 
 
 def save_points_txt(points, output_path, start_index):
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    output_dir = os.path.dirname(output_path)
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         for i, (x, y) in enumerate(points, start=start_index):
             f.write(f"{i},{x},{y}\n")
@@ -44,12 +46,12 @@ def main():
     )
     parser.add_argument(
         "--image",
-        default=r"data\image.png",
+        default=r"filed.png",
         help="Path to the image.",
     )
     parser.add_argument(
         "--output",
-        default=r"data\txtfiles\points_selected.txt",
+        default=r"points_selected.txt",
         help="Output txt path.",
     )
     parser.add_argument(

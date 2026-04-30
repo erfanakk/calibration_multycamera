@@ -1,0 +1,14 @@
+window_label,event_id,segment_start_frame,segment_end_frame,visible_frames,hidden_frames,bridge_frames,cam1_frames,cam2_frames,stereo_frames,interpolation_frames,max_final_step_px,median_final_step_px,source_switches,owner_switches,should_preserve_duration,can_hide_local_bad_frames,do_not_hide_reason
+00:21-00:32,0,640,850,211,0,131,0,4,17,62,70.354,1.554,9,8,True,False,air event currently has near-complete visible duration; event_label=long_difficult_air_event
+00:21-00:32,ground,475,639,156,9,0,51,12,0,0,46.967,7.015,15,14,False,True,not a protected mostly-visible air duration
+01:00-01:06,2,1513,1700,188,0,129,0,18,11,30,55.000,5.953,10,9,True,False,air event currently has near-complete visible duration; event_label=long_difficult_air_event
+01:00-01:06,ground,1450,1512,57,6,0,52,1,0,0,80.000,5.288,6,6,False,True,not a protected mostly-visible air duration
+01:44-01:56,6,2640,2907,268,0,266,0,0,2,0,31.680,0.612,3,3,True,False,air event currently has near-complete visible duration; event_label=long_difficult_air_event
+01:44-01:56,ground,2550,2950,128,5,0,35,0,0,0,80.000,0.000,3,3,False,True,not a protected mostly-visible air duration
+02:08-02:09,ground,3150,3275,79,26,0,28,25,0,0,80.000,8.448,14,10,False,True,not a protected mostly-visible air duration
+02:37-02:38,10,3876,3982,107,0,12,0,17,0,78,16.292,12.066,7,7,True,False,air event currently has near-complete visible duration; event_label=long_difficult_air_event
+02:43-02:43,ground,4026,4077,42,10,0,28,3,0,0,23.435,3.800,3,3,False,True,not a protected mostly-visible air duration
+02:54-02:54,ground,4301,4398,85,0,0,0,17,0,0,80.000,5.272,4,4,False,True,not a protected mostly-visible air duration
+03:53-03:58,18,5836,5895,60,0,46,0,0,14,0,55.000,15.791,5,4,True,False,air event currently has near-complete visible duration; event_label=short_air_event
+03:53-03:58,19,5898,5939,42,0,3,0,24,5,30,55.000,31.408,8,6,True,False,air event currently has near-complete visible duration; event_label=short_air_event
+03:53-03:58,ground,5776,6001,92,32,0,22,60,0,0,80.000,4.835,13,12,False,True,not a protected mostly-visible air duration

@@ -24,3 +24,4 @@ src/app/static/court_img_updated.jpg
 *.txt
 *.jpg
 *.gif
+src/data/

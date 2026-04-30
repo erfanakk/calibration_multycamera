@@ -13,7 +13,9 @@ PATH_JSON_DISTORTED = os.path.join(grandparent_path, 'src/data/json/world_points
 PATH_JSON_UNDISTORTED = os.path.join(grandparent_path, 'src/data/json/world_points_all_cameras_undistorted.json')
 PATH_FRAME_DISTORTED = os.path.join(grandparent_path, 'src/data/images/distorted')
 PATH_FRAME_UNDISTORTED = os.path.join(grandparent_path, 'src/data/images/undistorted')
-PATH_COURT = os.path.join(grandparent_path, 'src\data\image.png')
+PATH_CHESS_CAM1 = os.path.join(grandparent_path, 'src/data/images/chess/cam1')
+PATH_CHESS_CAM2 = os.path.join(grandparent_path, 'src/data/images/chess/cam2')
+PATH_COURT = os.path.join(grandparent_path, 'src/filed_scaled.png')
 PATH_DATASET = os.path.join(grandparent_path, 'src/data/dataset')
 PATH_STATIC = os.path.join(grandparent_path, 'src/app/static')
 PATH_CSS = os.path.join(grandparent_path, 'src/app/static/css')
@@ -26,7 +28,7 @@ PATH_CAMERA_POS = os.path.join(grandparent_path, 'src/data/camera_positions.json
 
 VALID_CAMERA_NUMBERS = [1, 2]
 
-YOLO_INPUT_SIZE = 1600  # size for YOLO model input
+YOLO_INPUT_SIZE = 1600
 
 ACTIONS = {
     1: (48, 230),
@@ -35,6 +37,3 @@ ACTIONS = {
     4: (2620, 2790),
     5: (3770, 3990)
 }
-
-
-

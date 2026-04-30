@@ -1,0 +1,9 @@
+window_label,frame_start,frame_end,bridge_frames_total,bridge_good_keep,bridge_bad_should_override,bridge_bad_should_hide,bridge_only_valid_evidence,hide_candidate_frames,safe_hide_frames,unsafe_hide_frames,duration_preserve_frames,recommended_next_action,confidence
+00:21-00:32,525,800,114,114,0,0,0,12,1,10,161,bridge retention,medium
+01:00-01:06,1500,1650,130,126,0,2,2,13,0,12,138,selective hiding only for wrong bridge/no-evidence frames,low
+01:44-01:56,2600,2900,260,260,0,0,0,7,0,7,261,bridge retention,medium
+02:08-02:09,3200,3225,0,0,0,0,0,1,0,0,0,no code change / manual review,low
+02:37-02:38,3926,3951,8,8,0,0,0,0,0,0,26,bridge retention,medium
+02:43-02:43,4076,4076,0,0,0,0,0,0,0,0,0,no code change / manual review,low
+02:54-02:54,4351,4351,0,0,0,0,0,0,0,0,0,no code change / manual review,low
+03:53-03:58,5826,5951,53,51,2,0,0,27,0,26,102,keep bridge but add better override,medium
